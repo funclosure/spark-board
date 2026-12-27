@@ -1,0 +1,24 @@
+/* in a Claude Artifact: light and dark as the app around it says, and its sharing at the top, out of the way */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+#shell {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  --claude-color: var(--soft);
+  --claude-background: transparent;
+  --claude-height: 28px;
+  --claude-font-family: var(--font);
+}
+body:has(#panel:not([hidden])) #shell,
+body:has(#big:not([hidden])) #shell,
+body:has(#shown:not([hidden])) #shell {
+  visibility: hidden;
+}

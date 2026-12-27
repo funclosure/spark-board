@@ -1,0 +1,12 @@
+{
+  "name": "spark-board",
+  "owner": { "name": "funclosure", "url": "https://github.com/funclosure" },
+  "metadata": { "description": "Spark Board: a thinking board you and Claude share." },
+  "plugins": [
+    {
+      "name": "spark-board",
+      "source": "./plugin",
+      "description": "A mind map that lays itself out, where you drop a spark anywhere and Claude answers right on the map."
+    }
+  ]
+}

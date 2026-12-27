@@ -1,0 +1,175 @@
+// What a person does on the page, turned into entries of the log, and how an entry is taken back. Nothing here knows where a board is kept:
+// the server on this Mac and the page that lives in a Claude Artifact both use it.
+import { KINDS, replay, type Board, type Body, type Entry, type Op, type State } from "./core.ts";
+
+/** why something can't be done, in words for the person who asked */
+export class No extends Error {
+  constructor(
+    why: string,
+    public status = 400,
+  ) {
+    super(why);
+  }
+}
+export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null),
+  spot = (v: any) =>
+    v && [v.x, v.y].every((n: unknown) => typeof n === "number" && Math.abs(n) < 1e6) ? { x: Math.round(v.x), y: Math.round(v.y) } : null;
+/** a thing by its name, also when it was merged into another while they were writing */
+export const one = (board: Board, v: unknown) => {
+  const i = str(v, 80);
+  return !i ? null : board.things.has(i) ? i : (board.aka.get(i) ?? null);
+};
+
+export const MOVES = ["spark", "state", "lift", "link", "move", "unfold"] as const;
+export type Move = (typeof MOVES)[number];
+/** One thing a person did, as changes to the log, and what the page hears back. Throws `No` when it can't be. */
+export function move(
+  board: Board,
+  what: Move,
+  b: any,
+  picture: (file: unknown) => Extract<Body, { t: "image" }> | null,
+): { ops: Op[]; back: { id?: string; said?: string; ok?: true } } {
+  if (what === "spark") {
+    const body = b?.picture ? picture(b.picture) : null,
+      text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null),
+      on = b?.on ? one(board, b.on) : null,
+      pin = spot(b?.at);
+    if (!text)
+      throw new No(
+        typeof b?.text === "string" && b.text.trim()
+          ? `That's too long: ${b.text.length.toLocaleString("en")} letters, and a thought can hold 8,000.`
+          : "a spark needs words",
+      );
+    if (b?.picture && !body) throw new No("the picture didn't get through");
+    if (b?.on && !on) throw new No("that is no longer on the board", 409);
+    // (one thought, whatever they typed: a person's words are never read as commands)
+    const id = "spark-" + Math.random().toString(36).slice(2, 6);
+    // (what they say about a thing goes behind it, and the map changes by what comes of it; only a thought of its own is a new thing)
+    if (on) return { ops: [{ op: "say", id: on, name: id, text, ...(body && { body }) }], back: { id: on, said: id } };
+    return {
+      ops: [{ op: "add", id, kind: /[?？]$/.test(text) ? "ask" : "idea", text, parent: null, ...(body && { body }), ...(pin && { pin }) }],
+      back: { id },
+    };
+  }
+  const ok = (...ops: Op[]) => ({ ops, back: { ok: true as const } });
+  if (what === "link") {
+    const from = one(board, b?.from),
+      to = one(board, b?.to);
+    if (!from || !to || from === to) throw new No("which two things?");
+    return ok({ op: "link", from, to, word: str(b?.word, 80) ?? "" });
+  }
+  const id = one(board, b?.id);
+  if (what === "state") {
+    if (!id || !["", "settled", "dropped"].includes(b?.state)) throw new No("which thing, and what about it?");
+    return ok({ op: "set", id, state: b.state as State, why: str(b?.why, 500) ?? "" });
+  }
+  if (what === "lift") {
+    if (!id || ![1, -1].includes(b?.by)) throw new No("which thing, up or down?");
+    return ok({ op: "set", id, lift: board.things.get(id)!.lift + b.by });
+  }
+  if (what === "move") {
+    const pin = spot(b?.at);
+    if (!id || !pin) throw new No("what, and where to?");
+    return ok({ op: "set", id, pin });
+  }
+  const it = str(b?.name, 80);
+  if (!id) throw new No("which thing?");
+  return ok({ op: "unfold", id, ...(it && { name: it }) });
+}
+
+/** Take back one entry: yours, the latest that still stands, unless you name one, or all of one session. Refused when later work stands on it. */
+export function takeBack(
+  log: Entry[],
+  who: { by: string; s?: string },
+  id?: string | { s: string },
+): { /** what was taken back */ entry: Entry; /** what does it */ undo: Entry; board: Board } {
+  const now = replay(log),
+    real = (e: Entry) => !e.ops.every((o) => o.op === "undo"),
+    all = typeof id === "object" ? log.filter((x) => x.s === id.s && real(x) && !now.undone.has(x.id)) : [],
+    e =
+      typeof id === "object"
+        ? all.at(-1)
+        : id
+          ? log.find((x) => x.id === id)
+          : log.filter((x) => x.by === who.by && (!who.s || !x.s || x.s === who.s) && real(x) && !now.undone.has(x.id)).at(-1);
+  if (!e)
+    throw new Error(typeof id === "object" ? "that has been taken back already" : id ? `no entry ${id}` : `nothing of ${who.by}'s to undo`);
+  const u: Entry = {
+      id: newId(),
+      at: Date.now(),
+      by: who.by,
+      ...(who.s && { s: who.s }),
+      ops: (all.length ? all : [e]).map((x) => ({ op: "undo", entry: x.id })),
+    },
+    board = replay([...log, u]);
+  const hurt = board.lost.filter((l) => !now.lost.some((m) => m.entry === l.entry && JSON.stringify(m.op) === JSON.stringify(l.op)));
+  // (a conclusion that rested on it would be left standing on nothing, without a word)
+  const bare = [...board.things.values()]
+      .filter((t) => t.rests.some((r) => now.things.has(r) && !board.things.has(r)))
+      .map((t) => `[${t.id}]`),
+    on = [...new Set([...hurt.map((l) => ("id" in l.op ? `[${l.op.id}]` : "a link")), ...bare])];
+  if (on.length)
+    throw new Error(`later work stands on that: ${on.slice(0, 6).join(" ")}${on.length > 6 ? " …" : ""}. Drop or edit it instead`);
+  return { entry: e, undo: u, board };
+}
+
+// ---- an entry from somewhere others can write too: only one that is made as ours are gets on the map, for the page draws what it holds
+const text = (v: unknown) => typeof v === "string",
+  num = (v: unknown) => typeof v === "number" && Number.isFinite(v),
+  list = (v: unknown, of: (x: any) => boolean) => Array.isArray(v) && v.every(of),
+  may = (v: unknown, f: (x: any) => boolean) => v === undefined || f(v),
+  pin = (v: any) => !!v && num(v.x) && num(v.y),
+  source = (s: any) =>
+    s?.t === "url"
+      ? text(s.url) && /^https?:\/\//.test(s.url)
+      : s?.t === "said"
+        ? text(s.text)
+        : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num),
+  body = (y: any) =>
+    y?.t === "table"
+      ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0
+      : y?.t === "bars"
+        ? list(y.rows, (r) => text(r?.label) && num(r.n) && text(r.unit))
+        : y?.t === "html"
+          ? text(y.html) && may(y.w, num) && may(y.h, num)
+          : y?.t === "svg"
+            ? text(y.svg) && num(y.w) && num(y.h) && y.w > 0 && y.h > 0
+            : y?.t === "code"
+              ? text(y.text) && text(y.lang)
+              : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
+  words = (o: any) =>
+    may(o.more, text) &&
+    may(o.body, body) &&
+    may(o.rests, (v) => list(v, text)) &&
+    may(o.src, (v) => list(v, source)) &&
+    may(o.lift, num) &&
+    may(o.to, text) &&
+    may(o.why, text),
+  kind = (v: any) => (KINDS as readonly string[]).includes(v),
+  SOUND: Record<Op["op"], (o: any) => boolean> = {
+    add: (o) => text(o.id) && kind(o.kind) && text(o.text) && (o.parent === null || text(o.parent)) && may(o.pin, pin) && words(o),
+    set: (o) =>
+      text(o.id) &&
+      may(o.text, text) &&
+      may(o.kind, kind) &&
+      may(o.parent, (v) => v === null || text(v)) &&
+      may(o.pin, (v) => v === null || pin(v)) &&
+      may(o.state, (v) => ["", "settled", "dropped"].includes(v)) &&
+      words(o),
+    link: (o) => text(o.from) && text(o.to) && text(o.word),
+    unlink: (o) => text(o.from) && text(o.to),
+    merge: (o) => text(o.id) && text(o.into) && may(o.why, text),
+    say: (o) => text(o.id) && text(o.name) && text(o.text) && words(o),
+    fold: (o) => text(o.id) && text(o.into),
+    unfold: (o) => text(o.id) && may(o.name, text),
+    anew: () => true,
+    undo: (o) => text(o.entry),
+  };
+export const sound = (e: any): e is Entry =>
+  !!e &&
+  text(e.id) &&
+  num(e.at) &&
+  text(e.by) &&
+  may(e.s, text) &&
+  list(e.ops, (o) => !!o && Object.hasOwn(SOUND, o.op) && SOUND[o.op as Op["op"]](o));

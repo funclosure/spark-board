@@ -1,0 +1,141 @@
+// From things to HTML. Every word goes through esc() first.
+import { asked, firmness, glance, waiting, type Board, type Body, type Source, type Thing, stamp } from "../src/core.ts";
+import { bodySize, cut, start, GLYPHED, LINKED, NAMED, pageSize, tableShape, SMALL, type Atlas } from "../src/map.ts";
+import { painted, type Drawing } from "../src/drawing.ts";
+import type { Home } from "./home.ts";
+
+export const esc = (s: unknown) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+export const brief = (s: string, n: number) => esc(cut(s, n));
+export function rich(b: Board, s: string) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<i>$2</i>")
+    .replace(/\n/g, "<br>")
+    .replace(/\[([^\]\s]{1,32})\]/g, (all, id) =>
+      b.things.has(id.toLowerCase())
+        ? `<a data-go="${id.toLowerCase()}">${brief(glance(b.things.get(id.toLowerCase())!).head, NAMED)}</a>`
+        : all,
+    )
+    .replace(
+      /(^|[\s(])(https:\/\/[^\s<)]+)/g,
+      (_, a, u) =>
+        `${a}<a href="${u}" target="_blank" rel="noopener noreferrer">${u.replace(/^https:\/\/(www\.)?/, "").slice(0, LINKED)}</a>`,
+    );
+}
+export const full = (s: Source) => (s.t === "file" ? s.path + (s.line ? ":" + s.line : "") : s.t === "url" ? s.url : s.text);
+const GLYPH: Record<string, string> = { for: "+", against: "−", so: "→" };
+
+export interface View {
+  atlas: Atlas;
+  name: string;
+  people: string[];
+  newFrom: number;
+  names: boolean;
+  /** sparks someone is answering right now, and who */ on?: Map<string, string>;
+}
+export interface Node {
+  id: string;
+  cls: string;
+  html: string;
+}
+
+/** where pictures are: the page says it once, at the start */
+export const places: { home?: Pick<Home, "file" | "poster" | "dark"> } = {};
+const drawn = new Map<string, string>(),
+  hue = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n);
+/** a drawing as a picture, in the colours of the board */
+export function sketch(y: Drawing, dark: boolean): string {
+  const k = `${stamp(y)} ${dark}`;
+  if (!drawn.has(k)) drawn.set(k, painted(y, hue, dark));
+  return drawn.get(k)!;
+}
+export const named = (by: string) => by.slice(0, 1).toUpperCase() + by.slice(1);
+/** what a thing shows; `k` is how large */
+export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): string {
+  if (!t.body) return "";
+  const { body: y, left } = whole ? { body: t.body, left: "" } : start(t.body),
+    more = left ? `<p class="left">${left}</p>` : "";
+  if (y.t === "table") {
+    const [h, ...r] = y.rows,
+      num = h.map((_, i) => r.length > 0 && r.every((x) => /^[-+~≈$€£]?[\d.,]+\s*\S{0,4}$|^$|^[–-]$/.test(x[i]))),
+      td = (c: string, i: number, k: string) => `<${k}${num[i] ? ' class="n-"' : ""}>${rich(b, c)}</${k}>`;
+    return `<div class="fig"><table><colgroup>${tableShape(y.rows, b)
+      .cols.map((c) => `<col style="width:${c.toFixed(1)}px">`)
+      .join(
+        "",
+      )}</colgroup><thead><tr>${h.map((c, i) => td(c, i, "th")).join("")}</tr></thead><tbody>${r.map((x) => `<tr>${x.map((c, i) => td(c, i, "td")).join("")}</tr>`).join("")}</tbody></table>${more}</div>`;
+  }
+  if (y.t === "bars") {
+    const top = Math.max(...y.rows.map((r) => Math.abs(r.n)), 1e-9);
+    return `<div class="fig bars">${y.rows.map((r) => `<span>${esc(r.label)}</span><i><b style="width:${Math.max(0.5, (Math.abs(r.n) / top) * 100).toFixed(1)}%"></b></i><em>${r.n.toLocaleString("en")}${r.unit ? " " + esc(r.unit) : ""}</em>`).join("")}${more}</div>`;
+  }
+  if (y.t === "code") return `<div class="fig"><pre>${esc(y.text)}</pre>${more}</div>`;
+  if (y.t === "image")
+    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(t.text)}" draggable="false"></div>`;
+  if (y.t === "svg") {
+    const now = places.home!.dark?.(),
+      { w } = bodySize(y);
+    return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+  }
+  const light = places.home!.poster(t.id, stamp(y), false),
+    dark = places.home!.poster(t.id, stamp(y), true);
+  return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+}
+/** someone is on it: the bubble that says how much was said, with three dots in it, on the map and where the answer will stand */
+const onIt = (who: string) =>
+  `<small class="on" role="img" title="${esc(named(who))} is on it" aria-label="${esc(named(who))} is on it"><i></i><i></i><i></i></small>`;
+/** how a thing came to what it is: what was said, what stood on the map before, and its earlier words, oldest first */
+export function thread(b: Board, name: string, t: Thing, all: boolean, busy?: string): string {
+  const l = [
+      ...t.talk.map((s) => ({ ...s, was: false })),
+      ...t.was.map((w) => ({ id: "", it: undefined, body: undefined, ...w, was: true })),
+    ].sort((x, y) => x.at - y.at),
+    few = all || l.length < 7 ? l : l.slice(-5);
+  if (!l.length && !busy) return "";
+  return (
+    `<section class="talk">` +
+    (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") +
+    few
+      .map(
+        (s) =>
+          `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${
+            s.body?.t === "image"
+              ? `<img src="${esc(places.home!.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">`
+              : ""
+          }</div>`,
+      )
+      .join("") +
+    (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt(busy)}</div>` : "") +
+    (t.talk.some((s) => s.it)
+      ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>`
+      : "") +
+    `</section>`
+  );
+}
+export function nodes(v: View): Node[] {
+  const b = v.atlas.board,
+    sure = firmness(b),
+    wait = new Set(waiting(b, v.people).map((t) => t.id)),
+    yours = new Set(
+      asked(b, sure)
+        .filter((t) => t.to === v.people[0])
+        .map((t) => t.id),
+    ),
+    gone = (t: Thing) => v.atlas.land.get(t.id)?.past === 2;
+  return [...b.things.values()]
+    .filter((t) => v.atlas.spots.has(t.id))
+    .map((t) => {
+      const f = sure.get(t.id)!,
+        g = glance(t);
+      const isNew = t.n >= v.newFrom && !v.people.includes(t.nBy),
+        // (said about it, and someone is on it: that is this thing's too)
+        on = v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean);
+      return {
+        id: t.id,
+        cls: `n t${v.atlas.spots.get(t.id)!.tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}`,
+        html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`,
+      };
+    });
+}

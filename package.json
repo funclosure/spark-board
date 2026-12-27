@@ -1,0 +1,26 @@
+{
+  "name": "spark-board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A thinking board that a person and Claude share",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "board": "bin/board"
+  },
+  "scripts": {
+    "pack": "bun src/pack.ts plugin/skills/spark-board/page",
+    "test": "bun test test/unit",
+    "test:all": "test/all.sh",
+    "test:page": "ENGINE=chromium bun test test/page --timeout 40000 --max-concurrency 4 & ENGINE=webkit bun test test/page --timeout 40000 --max-concurrency 4 & wait",
+    "typecheck": "tsc --noEmit",
+    "serve": "bin/board serve"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
