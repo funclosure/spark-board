@@ -2018,7 +2018,12 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
     stop();
     return at(upTo + (e.key === "ArrowLeft" ? -1 : 1));
   }
-  const k = e.key,
+  // (a key counts by where it is when Caps Lock is on, or another script is being typed)
+  const k = /^[A-Z]$|^[^\x00-\x7f]$/.test(e.key)
+      ? e.code === "Slash"
+        ? "/"
+        : (e.code.match(/^Key(.)$/)?.[1].toLowerCase() ?? e.key)
+      : e.key,
     arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k as "ArrowUp"];
   if (arrow) {
     e.preventDefault();
@@ -2247,7 +2252,7 @@ async function hearOthers() {
   const y = others.filter((b) => b.yours),
     b = $("#name");
   b.classList.toggle("else", y.length > 0);
-  b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find anything (⌘K)";
+  b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find a thing, or go to another board (/ or ⌘K)";
   if (!menu.hidden) search();
 }
 if (!still) {
@@ -2492,7 +2497,7 @@ function handAt(id: string, by: string) {
 function hear(e: string) {
   ears = e;
   $("#bar").classList.toggle("heard", !!e);
-  $("#plus").title = e ? `Spark a thought: ${e.split(",")[0]} is listening` : "Spark a thought (C, or double-click anywhere)";
+  $("#plus").title = e ? `Spark a thought (C): ${e.split(",")[0]} is listening` : "Spark a thought (C, or double-click anywhere)";
 }
 const LOST = "Not connected. What you write is kept here";
 // A page can stay open for days, on a Home Screen most of all. When there's a newer one it takes its place, but never under someone's hands.

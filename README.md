@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="art/icon-dark.svg">
+  <img src="art/icon-light.svg" width="96" alt="A black spark, and three blue pieces flying off it">
+</picture>
+
 # Spark Board
 
 **A board you and Claude think on together.**

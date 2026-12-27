@@ -6,6 +6,7 @@ import {
   GLANCE,
   saidOf,
   sparks,
+  unheard,
   wide,
   KINDS,
   path,
@@ -54,6 +55,7 @@ export interface Hooks {
   /** a changing word is always a change, never a thought that starts with it */ strict?: boolean;
   /** every line is a remark, whatever it starts with */ plain?: boolean;
   /** who "@name" can mean */ people?: string[];
+  /** what people said that this writer is here to answer */ on?: string[];
 }
 /** for a writer that must not reach anyone's files: what it names as a source is remembered as named, and as not yet read */
 export const SHUT: Hooks = {
@@ -377,9 +379,10 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
           slip(i, f.id === t.id ? "that is one thing already" : `[${t.id}] is inside [${f.id}]: merge ${t.id} into ${f.id}`);
           continue;
         }
-        const open = b.things.get(t.id)!.kind === "ask" ? [] : stillAsked(b, [f.id], hooks.people);
-        if (open.length) {
-          slip(i, stays(open));
+        const open = b.things.get(t.id)!.kind === "ask" ? [] : stillAsked(b, [f.id], hooks.people),
+          said = notRead(b, [f.id], hooks);
+        if (open.length || said) {
+          slip(i, said || stays(open));
           continue;
         }
         const one = b.things.get(f.id)!,
@@ -518,9 +521,10 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       }
       // (nor does a question an agent has put go away because someone says something else beside it: it is settled first, or it stays)
       if (pair) {
-        const open = stillAsked(b, all, hooks.people);
-        if (open.length) {
-          slip(i, stays(open));
+        const open = stillAsked(b, all, hooks.people),
+          said = notRead(b, all, hooks);
+        if (open.length || said) {
+          slip(i, said || stays(open));
           continue;
         }
       }
@@ -674,6 +678,15 @@ function stillAsked(b: Board, ids: string[], people: string[] = []): string[] {
 }
 const stays = (open: string[]) =>
   `${open.map((x) => `[${x}]`).join(" ")} still waits for an answer, so it stays. If this is the answer: settle ${open[0]}: why, then fold it. If this is about something else, leave it where it is`;
+
+/** A person may say something beside a thing while someone else is putting it away: what has not been taken up keeps it where it is. */
+function notRead(b: Board, ids: string[], { people = [], on = [] }: Hooks): string {
+  for (const id of ids)
+    for (const s of unheard(b.things.get(id)!, people))
+      if (!on.includes(s.id))
+        return `${s.by} has just said beside [${id}]: “${s.text}”. Nobody has taken that up, so it stays on the map. Leave it there, or take it up first`;
+  return "";
+}
 
 const SHAPED = /^([A-Za-z]+)(!{0,3}):?(?:\s+([\s\S]*))?$/;
 /** Is this a change, or a thought that happens to start with the same word ("drop shadows look heavy")? A change names something on the board. */

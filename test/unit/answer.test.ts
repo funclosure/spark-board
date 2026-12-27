@@ -19,7 +19,7 @@ const fake = (does: string) => {
   const f = join(process.env.BOARD_HOME!, "claude");
   writeFileSync(
     f,
-    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nconst a = process.argv.slice(2), ask = await Bun.stdin.text(), conf = JSON.parse(a[a.indexOf("--mcp-config") + 1]).mcpServers.board, id = conf.env.BOARD_SPARK; appendFileSync(${JSON.stringify(f + ".saw")}, JSON.stringify({ a, ask, env: process.env, cwd: process.cwd() }) + "\\n");\n${does}\nconsole.log(JSON.stringify({ result: "done", num_turns: 2 }));\n`,
+    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nconst a = process.argv.slice(2), ask = await Bun.stdin.text(), conf = JSON.parse(a[a.indexOf("--mcp-config") + 1]).mcpServers.board, id = conf.env.BOARD_ON?.split(" ")[0]; appendFileSync(${JSON.stringify(f + ".saw")}, JSON.stringify({ a, ask, env: process.env, cwd: process.cwd() }) + "\\n");\n${does}\nconsole.log(JSON.stringify({ result: "done", num_turns: 2 }));\n`,
   );
   chmodSync(f, 0o755);
   return f;

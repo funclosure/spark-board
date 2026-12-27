@@ -435,7 +435,8 @@ small.on {
   border-radius: 0.75em 0.75em 0.75em 0.15em;
 }
 .w small.on {
-  margin-right: -3.5em;
+  /* (its own width and the gap before it, and not a hair more: less than no room would push the words onto another line) */
+  margin-right: calc(-2.86em - 2px);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
 }
@@ -1456,6 +1457,46 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
   height: 6px;
   border-radius: 50%;
   background: var(--good);
+}
+/* its key, small, on the two things done most; where there is a keyboard, and room */
+@media (hover: hover) and (pointer: fine) and (min-width: 641px) {
+  #name::before,
+  #plus::before {
+    box-sizing: border-box;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font: 500 11px/16px var(--font);
+    text-align: center;
+    color: var(--soft);
+  }
+  #name {
+    position: relative;
+    padding-right: 38px !important;
+  }
+  #name::before {
+    content: "/" / "";
+    position: absolute;
+    right: 11px;
+    top: 50%;
+    margin-top: -9px;
+  }
+  #name.else {
+    padding-right: 52px !important;
+  }
+  #name.else::after {
+    right: 38px;
+  }
+  #plus::before {
+    content: "C" / "";
+    order: 2;
+    margin-left: 2px;
+  }
+  #bar.heard #plus::after {
+    order: 1;
+  }
 }
 #spark {
   position: fixed;

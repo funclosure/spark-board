@@ -142,7 +142,11 @@ export async function answer(name: string, id: string, o: Opts = {}): Promise<Ru
     t = sparks(board, cfg.people).find((s) => s.id === id)!.t,
     all = waitingAt(board, cfg.people, t.id),
     ask = toAnswer(name, board, cfg.people, all);
-  const { late, said, ...did } = await start(name, { ask, system: BRIEF, on: all.map((s) => s.id), env: { BOARD_SPARK: id } }, o),
+  const { late, said, ...did } = await start(
+      name,
+      { ask, system: BRIEF, on: all.map((s) => s.id), env: { BOARD_ON: all.map((s) => s.id).join(" ") } },
+      o,
+    ),
     ok = !isWaiting(name, id),
     r: Run = {
       at: t0,

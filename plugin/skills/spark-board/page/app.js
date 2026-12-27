@@ -1687,9 +1687,9 @@ function compile(b, text, who, hooks, under) {
           slip(i, f.id === t.id ? "that is one thing already" : `[${t.id}] is inside [${f.id}]: merge ${t.id} into ${f.id}`);
           continue;
         }
-        const open = b.things.get(t.id).kind === "ask" ? [] : stillAsked(b, [f.id], hooks.people);
-        if (open.length) {
-          slip(i, stays(open));
+        const open = b.things.get(t.id).kind === "ask" ? [] : stillAsked(b, [f.id], hooks.people), said = notRead(b, [f.id], hooks);
+        if (open.length || said) {
+          slip(i, said || stays(open));
           continue;
         }
         const one = b.things.get(f.id), all = [...b.things.values()];
@@ -1792,9 +1792,9 @@ function compile(b, text, who, hooks, under) {
         continue;
       }
       if (pair) {
-        const open = stillAsked(b, all, hooks.people);
-        if (open.length) {
-          slip(i, stays(open));
+        const open = stillAsked(b, all, hooks.people), said = notRead(b, all, hooks);
+        if (open.length || said) {
+          slip(i, said || stays(open));
           continue;
         }
       }
@@ -1943,6 +1943,13 @@ function stillAsked(b, ids, people = []) {
   });
 }
 var stays = (open) => `${open.map((x) => `[${x}]`).join(" ")} still waits for an answer, so it stays. If this is the answer: settle ${open[0]}: why, then fold it. If this is about something else, leave it where it is`;
+function notRead(b, ids, { people = [], on = [] }) {
+  for (const id of ids)
+    for (const s of unheard(b.things.get(id), people))
+      if (!on.includes(s.id))
+        return `${s.by} has just said beside [${id}]: “${s.text}”. Nobody has taken that up, so it stays on the map. Leave it there, or take it up first`;
+  return "";
+}
 var SHAPED = /^([A-Za-z]+)(!{0,3}):?(?:\s+([\s\S]*))?$/;
 function reads(b, verb, rest, capital, inside) {
   const is = (s) => ("id" in find(b, s)), few = (s) => s.trim().split(/\s+/).length < 3;
@@ -2213,6 +2220,8 @@ They have just put something down, usually from a phone, and you take it up. The
 
 How to take it up
 - Change the map until it is true again. What they say beside a question is nearly always its answer, however short: a name, "yes", "the second". Then the thing should now say the answer and no longer ask: "edit name: One map per project", then "settle name: why", the reason in a few words (their own are with it already). If they decided something else, settle or drop it the same way. If they corrected or sharpened a thing, give it its new words: "edit name: …". If they added something that will matter later, put that down as a line of its own. Often one change is all it takes: "yes, feels good" under a question needs that and nothing else.
+- Liking is not yet deciding. "Nice", "interesting", "this is the right direction", said beside one of several options, asks for more of that: take that one further, and leave the question open and the others where they are, because they may be looking at those next. The question is settled when their words choose ("B", "that one, please") or answer it.
+- What they chose stays exactly as they saw it. Fold the others behind it, never the chosen one behind something new. If it was one of several in a drawing, copy its shapes number for number; don't draw it again from memory.
 - Say something back only when the map can't: "say name: …", one or two short sentences. It goes behind that thing, beside their own words, where they see it at once. The answer to a plain question ("what is that?") is usually this, and nothing on the map.
 - A new spark on empty ground may be a thing worth keeping: then leave their words as they are and grow two to five short lines from it. If it was a question, a wish or a remark, it doesn't stay there as it was asked: put down in one line what stands now because of it (with a name of your own: "[viewer] A picture opens on the whole screen"), what belongs to that under it, and last, in the same write, "fold spark-ab12 into viewer". Your line takes its place, and their words and picture go behind it.
 - What they say beside a thing may be about something else altogether. Then write what stands now because of it as a line of its own, and "fold spark-ab12 into" that line: only their words go there, and the thing they said it beside stays as it was, above all a question that still waits for them.
@@ -2948,7 +2957,7 @@ async function broughtAlong(l) {
 }
 async function put(lines, by, under, id = newId(), shown = new Map) {
   const { out, pages, r } = await turn(async () => {
-    const before = replay(log), at = Date.now(), o = compile(replay(log), lines, { by: by.by, at }, { ...SHUT, people, image: (p) => shown.get(p) ?? null }, under);
+    const before = replay(log), at = Date.now(), o = compile(replay(log), lines, { by: by.by, at }, { ...SHUT, people, on: by.on, image: (p) => shown.get(p) ?? null }, under);
     if (o.ops.length)
       await keep({ id, at, by: by.by, ...by.s && { s: by.s }, ops: o.ops });
     const r = { ...o, before, board: o.ops.length ? board() : before };
@@ -3054,7 +3063,7 @@ You have no tools here. Reply with nothing but the lines you would give to "writ
 async function answer(l) {
   const files = picturesOf(board(), l).map((p) => p.file);
   try {
-    await ofClaude(l.map((s) => s.id), BRIEF, toAnswer(name, board(), people, l, true), { by: "claude", s: "page" }, files);
+    await ofClaude(l.map((s) => s.id), BRIEF, toAnswer(name, board(), people, l, true), { by: "claude", s: "page", on: l.map((s) => s.id) }, files);
   } finally {
     wake();
   }
@@ -5513,7 +5522,7 @@ window.addEventListener("keydown", (e) => {
     stop();
     return at(upTo + (e.key === "ArrowLeft" ? -1 : 1));
   }
-  const k = e.key, arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k];
+  const k = /^[A-Z]$|^[^\x00-\x7f]$/.test(e.key) ? e.code === "Slash" ? "/" : e.code.match(/^Key(.)$/)?.[1].toLowerCase() ?? e.key : e.key, arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k];
   if (arrow) {
     e.preventDefault();
     step(arrow[0], arrow[1]);
@@ -5731,7 +5740,7 @@ async function hearOthers() {
   }
   const y = others.filter((b) => b.yours), b = $("#name");
   b.classList.toggle("else", y.length > 0);
-  b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find anything (⌘K)";
+  b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find a thing, or go to another board (/ or ⌘K)";
   if (!menu.hidden)
     search2();
 }
@@ -5932,7 +5941,7 @@ function handAt(id, by) {
 function hear2(e) {
   ears2 = e;
   $("#bar").classList.toggle("heard", !!e);
-  $("#plus").title = e ? `Spark a thought: ${e.split(",")[0]} is listening` : "Spark a thought (C, or double-click anywhere)";
+  $("#plus").title = e ? `Spark a thought (C): ${e.split(",")[0]} is listening` : "Spark a thought (C, or double-click anywhere)";
 }
 var LOST = "Not connected. What you write is kept here";
 var mine0 = "";

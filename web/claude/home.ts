@@ -250,7 +250,7 @@ async function broughtAlong(l: unknown): Promise<Map<string, Body>> {
 }
 async function put(
   lines: string,
-  by: { by: string; s?: string },
+  by: { by: string; s?: string; on?: string[] },
   under?: string,
   id = newId(),
   shown = new Map<string, Body>(),
@@ -258,7 +258,7 @@ async function put(
   const { out, pages, r } = await turn(async () => {
     const before = replay(log),
       at = Date.now(),
-      o = compile(replay(log), lines, { by: by.by, at }, { ...SHUT, people, image: (p) => shown.get(p) ?? null }, under);
+      o = compile(replay(log), lines, { by: by.by, at }, { ...SHUT, people, on: by.on, image: (p) => shown.get(p) ?? null }, under);
     if (o.ops.length) await keep({ id, at, by: by.by, ...(by.s && { s: by.s }), ops: o.ops });
     const r = { ...o, before, board: o.ops.length ? board() : before };
     return { ...tell(name, r, by.by, { people, quote: () => "", on: taken() }), r };
@@ -306,7 +306,13 @@ const SAID: Record<string, string> = {
   session_expired: "Sign in to Claude again, and it answers what waits here.",
   refused: "Claude didn't want to take that one up.",
 };
-async function ofClaude(on: string[], system: string, question: string, who: { by: string; s?: string }, files: string[] = []) {
+async function ofClaude(
+  on: string[],
+  system: string,
+  question: string,
+  who: { by: string; s?: string; on?: string[] },
+  files: string[] = [],
+) {
   if (!(await take(on))) return;
   busy++;
   const hold = setInterval(() => void take(on).catch(() => {}), 25_000);
@@ -368,7 +374,7 @@ async function answer(l: Spark[]) {
       l.map((s) => s.id),
       BRIEF,
       toAnswer(name, board(), people, l, true),
-      { by: "claude", s: "page" },
+      { by: "claude", s: "page", on: l.map((s) => s.id) },
       files,
     );
   } finally {

@@ -624,6 +624,24 @@ describe("what stands now, and the talk behind it", () => {
     const r = write(b, "settle next: the one\nfold next into one", me);
     expect([r.slips.length, r.board.things.has("next"), r.board.things.get("one")!.parent]).toEqual([0, false, null]);
   });
+  test("an option they have just said something about isn't put away by whoever answers another word of theirs", () => {
+    for (const line of ["fold jump into icon: A struck spark", "fold struck, jump into icon", "merge jump into icon"]) {
+      const b = "just-said-" + line.split(" ").slice(0, 2).join("-").replace(",", "");
+      write(b, "ask [icon] Which icon? @robin\n  [struck] A struck spark\n  [jump] A spark between two", { by: "scout" });
+      writeOps(b, [{ op: "say", id: "struck", name: "one", text: "this is the right direction" }], them);
+      writeOps(b, [{ op: "say", id: "jump", name: "two", text: "this is also interesting!" }], them);
+      // (it was started for the first word, and the second came while it was thinking)
+      const r = write(b, line, { by: "claude", s: "page", on: ["one"] });
+      expect([r.slips[0].slip.includes("this is also interesting!"), r.board.things.has("jump")]).toEqual([true, true]);
+      expect(sparks(r.board, ["robin"]).map((s) => s.id)).toContain("two");
+      // (the one that was started for it may, and so may anyone once it has been taken up)
+      expect(write(b, "fold jump into icon", { by: "claude", s: "page", on: ["two"] }).slips).toEqual([]);
+    }
+    const b = "just-said-then";
+    write(b, "ask [icon] Which icon? @robin\n  [jump] A spark between two", { by: "scout" });
+    writeOps(b, [{ op: "say", id: "jump", name: "two", text: "this is also interesting!" }], them);
+    expect(write(b, "say jump: I'll take it further\nfold jump into icon", me).slips).toEqual([]);
+  });
   test("a remark beside a question that is about something else goes behind that, and the question goes on waiting for its answer", () => {
     for (const line of ["fold rem into domain", "move rem under domain"]) {
       const b = "remark-" + line.slice(0, 4);

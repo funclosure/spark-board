@@ -183,6 +183,7 @@ function snapshot(name: string, board: Board): string {
 export interface Who {
   by: string;
   s?: string;
+  /** what people said that it was started to answer */ on?: string[];
 }
 /** Read, understand and write in one go, so two authors can't both take the same name. */
 export function write(
@@ -205,7 +206,7 @@ export function write(
       replay(log),
       text,
       { by: who.by, at },
-      { ...(o.shut ? SHUT : hooks(name, o.cwd ?? process.cwd())), strict: o.strict, plain: o.plain, people: config().people },
+      { ...(o.shut ? SHUT : hooks(name, o.cwd ?? process.cwd())), strict: o.strict, plain: o.plain, people: config().people, on: who.on },
       o.under,
     );
     if (!out.ops.length) return { ...out, before, board: before };

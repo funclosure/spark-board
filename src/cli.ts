@@ -491,7 +491,7 @@ try {
     await new Promise(() => {});
   } else if (cmd === "mcp") {
     const { mcp } = await import("./mcp.ts");
-    await mcp(on, { by: who.by, s: process.env.BOARD_S ?? "page" });
+    await mcp(on, { by: who.by, s: process.env.BOARD_S ?? "page", on: process.env.BOARD_ON?.split(" ") });
   } else if (cmd === "answers") {
     const f = resolve(root(), "answers.jsonl"),
       l: Run[] = existsSync(f)

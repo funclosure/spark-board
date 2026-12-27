@@ -93,6 +93,65 @@ for (const [engine, launch] of engines)
       await p.close();
     });
 
+    test.concurrent("while someone is on it, a thing keeps its lines: the dots push no word down", async () => {
+      const b = engine + "-dots",
+        texts = [
+          "One, two or three flying off?",
+          "Which icon?",
+          "A question of about this length?",
+          "Three fly off: which directions, then?",
+        ];
+      write(b, "A board\n" + texts.map((t, i) => `  ask [q${i}] ${t}`).join("\n"), me);
+      // (one that shows a drawing has its words fitted closely, which is where it went wrong)
+      const svg = '<svg viewBox="0 0 240 150"><circle cx="99" cy="75" r="40"/></svg>';
+      for (const i of [0, 1, 2, 3]) writeOps(b, [{ op: "set", id: "q" + i, body: { t: "svg", svg, w: 240, h: 150 } }], me);
+      for (const i of [0, 1, 2, 3]) writeOps(b, [{ op: "say", id: "q" + i, name: "w" + i, text: "three" }], { by: "robin" });
+      const p = await open(b, true),
+        high = () => p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".n .w")].map((w) => w.offsetHeight));
+      await p.waitForTimeout(300);
+      const before = await high(),
+        on = [0, 1, 2, 3].map((i) => "w" + i);
+      take(b, on, "claude");
+      try {
+        await p.waitForFunction(() => document.querySelectorAll(".n .w small.on").length === 4, undefined, { timeout: 4000 });
+        expect(await high()).toEqual(before);
+      } finally {
+        for (const w of on) untake(b, w);
+      }
+      await p.close();
+    });
+
+    test.concurrent("the bar shows the two keys used most, and they work with Caps Lock on and in 注音; a phone shows none", async () => {
+      const b = engine + "-caps";
+      write(b, SEED, me);
+      const p = await open(b),
+        cap = (q: Page, id: string) => q.evaluate((id) => getComputedStyle(document.querySelector(id)!, "::before").content, id),
+        press = (key: string, code: string) =>
+          p.evaluate(
+            ([key, code]) => document.querySelector("#stage")!.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true })),
+            [key, code],
+          );
+      expect([(await cap(p, "#name")).includes("/"), (await cap(p, "#plus")).includes("C")]).toEqual([true, true]);
+      for (const key of ["c", "C", "ㄏ"]) {
+        await press(key, "KeyC");
+        expect(await p.locator("#spark").isVisible()).toBe(true);
+        await p.keyboard.press("Escape");
+        expect(await p.locator("#spark").isVisible()).toBe(false);
+      }
+      for (const key of ["/", "ㄥ"]) {
+        await press(key, "Slash");
+        expect(await p.locator("#menu").isVisible()).toBe(true);
+        await p.keyboard.press("Escape");
+      }
+      expect(p.errors).toEqual([]);
+      await p.close();
+      const q = await br.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+      await q.goto(`${url}/${b}`);
+      await q.waitForSelector(".n");
+      expect([await cap(q, "#name"), await cap(q, "#plus")]).toEqual(["none", "none"]);
+      await q.close();
+    });
+
     test.concurrent("a spark, anywhere: 注音 can use Enter without adding it, and it stays where it was put", async () => {
       const b = engine + "-spark";
       write(b, SEED, me);
