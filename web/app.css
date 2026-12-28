@@ -420,6 +420,59 @@ a {
   color: var(--accent);
   border-color: currentColor;
 }
+/* the line of another page: a small sheet with more under it, which opens when tapped. What is new there, or waits for them, colours its number */
+.n.leaf {
+  cursor: pointer;
+}
+.n.leaf > .in::before {
+  background: var(--paper);
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 1px var(--line),
+    3px 3px 0 0 var(--bg),
+    3px 3px 0 1px var(--line);
+}
+.n.leaf:hover > .in::before {
+  box-shadow:
+    0 0 0 1px var(--firm),
+    3px 3px 0 0 var(--bg),
+    3px 3px 0 1px var(--firm);
+}
+.w small.many {
+  border: 0;
+  padding: 0;
+  margin-left: 0.6em;
+}
+.n.new .w small.many,
+.n.calls .w small.many {
+  color: var(--accent);
+}
+/* what it is tied to is on another page: its name, and a tap goes there */
+.away {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  height: 19px;
+  font: 500 12px/19px var(--font);
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--soft);
+  text-decoration: none;
+  cursor: pointer;
+}
+.away:hover {
+  color: var(--accent);
+}
+.away svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 /* someone is on it: three dots in the same bubble, breathing one after the other. On the map it takes no room of its own, so that no word
    moves when it comes and goes */
 small.on {
@@ -532,6 +585,10 @@ small.on i:nth-child(3) {
   to {
     opacity: 0.25;
   }
+}
+/* (the sheet of a page says it by its number) */
+.n.leaf.new:not(.gl) .w::before {
+  content: none;
 }
 /* (map.ts leaves this much room above for the "For you") */
 .n.yours > .in {
@@ -1045,6 +1102,17 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
 #keys .dot1 {
   margin-left: 3px;
 }
+#keys .sheet {
+  width: 17px;
+  height: 12px;
+  margin-left: 2px;
+  border-radius: 3px;
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px var(--firm),
+    3px 3px 0 0 var(--paper),
+    3px 3px 0 1px var(--firm);
+}
 #keys .row1 {
   display: flex;
   gap: 5px;
@@ -1388,6 +1456,148 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
   margin: 8px 0 0;
 }
 
+/* the page they are on, at the top left: a few quiet words as long as there is one */
+#pages {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  max-width: min(360px, calc(100vw - 24px));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+}
+#pages[hidden],
+#leaves[hidden] {
+  display: none;
+}
+#pages button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 9px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+#pages button[hidden] {
+  display: none;
+}
+#pages button:hover,
+#leaf[aria-expanded="true"] {
+  background: light-dark(#0000000a, #ffffff10);
+}
+#back {
+  flex: none;
+  padding: 0 4px !important;
+}
+#leaf {
+  position: relative;
+  min-width: 0;
+}
+#leaf span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.one #leaf {
+  font-weight: 500;
+  color: var(--soft);
+}
+#pages svg,
+#leaves svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: var(--soft);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* (something waits for them on another page, or is new there) */
+#leaf.else::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#leaves {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  z-index: 5;
+  width: min(300px, calc(100vw - 24px));
+  max-height: 62vh;
+  overflow: auto;
+  padding: 5px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow: 0 8px 32px light-dark(#0000001c, #00000066);
+}
+#leaves button {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px 8px calc(10px + var(--deep) * 16px);
+  border-radius: 9px;
+  text-align: left;
+}
+#leaves button:hover,
+#leaves button:focus-visible {
+  background: light-dark(#0000000a, #ffffff10);
+  outline: none;
+}
+#leaves [aria-selected="true"] {
+  font-weight: 600;
+}
+#leaves .past {
+  color: var(--soft);
+  text-decoration: line-through;
+}
+#leaves button span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#leaves button span + span {
+  flex: none;
+  font: 500 13px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+}
+#leaves button .mine {
+  color: var(--accent);
+}
+#leaves form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 2px 10px 0;
+  border-top: 1px solid var(--line);
+}
+#leaves form[hidden] {
+  display: none;
+}
+#leaves input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+}
 #menu {
   position: fixed;
   left: 50%;
@@ -1675,10 +1885,15 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
 .still #bar,
 .still #panel,
 .still #hand,
+.still #pages,
 .still #hint {
   display: none !important;
 }
 @media (max-width: 640px) {
+  /* (below the name of the page) */
+  #hint {
+    top: calc(56px + env(safe-area-inset-top, 0px));
+  }
   #panel {
     left: 8px;
     right: 8px;

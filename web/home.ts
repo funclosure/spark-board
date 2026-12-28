@@ -21,9 +21,11 @@ export interface Home {
   ask(what: string, data: unknown): Promise<{ error?: string; id?: string; said?: string }>;
   picture(b: Blob): Promise<{ file?: string; error?: string }>;
   /** how far they have read, said while the page is going away */ bye(n: number): void;
-  /** what they have open now, for a Claude who sits beside the page */ eyes?(id: string | null): void;
+  /** what they have open now, and on which page, for a Claude who sits beside the page */ eyes?(id: string | null, leaf: string): void;
   boards(): Promise<{ name: string; at: number; yours: number }[]>;
   go(board: string): void;
+  /** the page of it that its address asks for; "" for the first */ leaf(): string;
+  /** the address of one of its pages */ at(leaf: string): string;
   live(hear: (d: Heard) => void, lost: (is: boolean) => void): void;
   /** nothing more is wanted */ hush(): void;
   /** whether what the page shows is what there is */ sure(): boolean;
@@ -37,6 +39,14 @@ export interface Home {
 const name = decodeURIComponent(location.pathname.slice(1)),
   at = (board: string) => encodeURIComponent(board),
   api = `/api/${at(name)}`;
+/** (an address may hold anything) */
+const plain = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return "";
+  }
+};
 let line: WebSocket | null = null,
   heard = 0,
   again = 0,
@@ -99,6 +109,8 @@ export const home: Home = {
   bye: (n) => void navigator.sendBeacon?.(`${api}/seen`, new Blob([JSON.stringify({ n })], { type: "application/json" })),
   boards: async () => (await fetch("/api/boards")).json(),
   go: (b) => void (location.href = "/" + at(b)),
+  leaf: () => plain(location.hash.slice(1)),
+  at: (leaf) => location.pathname + location.search + (leaf ? "#" + encodeURIComponent(leaf) : ""),
   live(h, l) {
     hear = h;
     lost = l;

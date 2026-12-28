@@ -28,13 +28,13 @@ export const TOOLS = [
   },
   {
     name: "look",
-    description: "A picture of the board, or of one thing with what grew from it.",
+    description: "A picture of the board, or of one thing with what grew from it; of a page, by its name.",
     inputSchema: { type: "object", properties: { name: S("a thing's name; leave out for the whole board") } },
   },
   {
     name: "write",
     description:
-      "Change the board, or put lines on it: one thought per line, indented under what it grew from; or edit, settle, say, fold, done, raise, lower, move, link, one to a line.",
+      "Change the board, or put lines on it: one thought per line, indented under what it grew from; or edit, settle, say, fold, done, raise, lower, move, link, page, one to a line.",
     inputSchema: { type: "object", properties: { lines: S("the lines"), near: S("the thing they grow from") }, required: ["lines"] },
   },
   {

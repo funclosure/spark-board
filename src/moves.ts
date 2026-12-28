@@ -1,6 +1,6 @@
 // What a person does on the page, turned into entries of the log, and how an entry is taken back. Nothing here knows where a board is kept:
 // the server on this Mac and the page that lives in a Claude Artifact both use it.
-import { KINDS, replay, type Board, type Body, type Entry, type Op, type State } from "./core.ts";
+import { KINDS, leaves, replay, type Board, type Body, type Entry, type Op, type State } from "./core.ts";
 
 /** why something can't be done, in words for the person who asked */
 export class No extends Error {
@@ -21,7 +21,7 @@ export const one = (board: Board, v: unknown) => {
   return !i ? null : board.things.has(i) ? i : (board.aka.get(i) ?? null);
 };
 
-export const MOVES = ["spark", "state", "lift", "link", "move", "unfold"] as const;
+export const MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page"] as const;
 export type Move = (typeof MOVES)[number];
 /** One thing a person did, as changes to the log, and what the page hears back. Throws `No` when it can't be. */
 export function move(
@@ -34,7 +34,8 @@ export function move(
     const body = b?.picture ? picture(b.picture) : null,
       text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null),
       on = b?.on ? one(board, b.on) : null,
-      pin = spot(b?.at);
+      pin = spot(b?.at),
+      leaf = b?.leaf ? one(board, b.leaf) : null;
     if (!text)
       throw new No(
         typeof b?.text === "string" && b.text.trim()
@@ -48,7 +49,18 @@ export function move(
     // (what they say about a thing goes behind it, and the map changes by what comes of it; only a thought of its own is a new thing)
     if (on) return { ops: [{ op: "say", id: on, name: id, text, ...(body && { body }) }], back: { id: on, said: id } };
     return {
-      ops: [{ op: "add", id, kind: /[?？]$/.test(text) ? "ask" : "idea", text, parent: null, ...(body && { body }), ...(pin && { pin }) }],
+      ops: [
+        {
+          op: "add",
+          id,
+          kind: /[?？]$/.test(text) ? "ask" : "idea",
+          text,
+          parent: null,
+          ...(body && { body }),
+          ...(pin && { pin }),
+          ...(leaf && { on: leaf }),
+        },
+      ],
       back: { id },
     };
   }
@@ -59,7 +71,23 @@ export function move(
     if (!from || !to || from === to) throw new No("which two things?");
     return ok({ op: "link", from, to, word: str(b?.word, 80) ?? "" });
   }
+  if (what === "page" && b?.text !== undefined) {
+    // (a new one, called as they say; its name is made of the first words, for whoever writes to it)
+    const text = str(b.text, 200),
+      base = (text?.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 3).join("-").slice(0, 28) || "page";
+    if (!text) throw new No("a page needs a name");
+    let id = base;
+    for (let k = 2; board.things.has(id) || board.aka.has(id); k++) id = `${base}-${k}`;
+    return { ops: [{ op: "add", id, kind: "idea", text, parent: null, page: true, on: null }], back: { id } };
+  }
   const id = one(board, b?.id);
+  if (what === "page") {
+    if (!id || typeof b?.page !== "boolean") throw new No("which one?");
+    // (the first page without its middle would be nothing but a line)
+    if (b.page && leaves(board)[0].middle === id)
+      throw new No("That is the middle of the first page. Begin a new page for what else there is");
+    return ok({ op: "set", id, page: b.page });
+  }
   if (what === "state") {
     if (!id || !["", "settled", "dropped"].includes(b?.state)) throw new No("which thing, and what about it?");
     return ok({ op: "set", id, state: b.state as State, why: str(b?.why, 500) ?? "" });
@@ -145,7 +173,9 @@ const text = (v: unknown) => typeof v === "string",
     may(o.src, (v) => list(v, source)) &&
     may(o.lift, num) &&
     may(o.to, text) &&
-    may(o.why, text),
+    may(o.why, text) &&
+    may(o.page, (v) => typeof v === "boolean") &&
+    may(o.on, (v) => v === null || text(v)),
   kind = (v: any) => (KINDS as readonly string[]).includes(v),
   SOUND: Record<Op["op"], (o: any) => boolean> = {
     add: (o) => text(o.id) && kind(o.kind) && text(o.text) && (o.parent === null || text(o.parent)) && may(o.pin, pin) && words(o),
@@ -163,7 +193,7 @@ const text = (v: unknown) => typeof v === "string",
     say: (o) => text(o.id) && text(o.name) && text(o.text) && words(o),
     fold: (o) => text(o.id) && text(o.into),
     unfold: (o) => text(o.id) && may(o.name, text),
-    anew: () => true,
+    anew: (o) => may(o.on, text),
     undo: (o) => text(o.entry),
   };
 export const sound = (e: any): e is Entry =>

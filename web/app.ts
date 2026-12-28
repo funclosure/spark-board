@@ -1,6 +1,20 @@
 // The page: watch the board grow, look closer, say something about any part of it.
-import { ago, asked as putTo, glance, unread, type Board, type Body, type Entry, type Thing } from "../src/core.ts";
-import { Atlas, chart, LEAD, PAD, sizeOf, start, TYPE, undoneIn, type Spot } from "../src/map.ts";
+import {
+  ago,
+  asked as putTo,
+  glance,
+  leaves,
+  lineOn,
+  replay,
+  sheets,
+  unread,
+  type Board,
+  type Body,
+  type Entry,
+  type Leaf,
+  type Thing,
+} from "../src/core.ts";
+import { Atlas, chart, cut, LEAD, PAD, sizeOf, start, TYPE, undoneIn, type Spot } from "../src/map.ts";
 import { ties } from "../src/salience.ts";
 import { brief, esc, full, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
 import { help } from "./help.ts";
@@ -30,7 +44,8 @@ $("#name").textContent = name;
 
 let log: Entry[] = [],
   people: string[] = [],
-  atlas = new Atlas(),
+  /** the page they are on; "" is the first */ leaf = home.leaf(),
+  /** the map of that page. `board` is all of it, whichever page they look at */ atlas = new Atlas([], leaf),
   board: Board = atlas.board,
   newFrom = Infinity,
   sel: string | null = null,
@@ -39,6 +54,8 @@ let log: Entry[] = [],
   first = true,
   ears = "",
   on = new Map<string, string>(); // (by name, and a thing may well be called "constructor")
+/** a thing as this page shows it: the line of another page has nothing hanging from it, and no drawing */
+const here = (id: string) => atlas.seen.things.get(id);
 const els = new Map<
   string,
   { el: HTMLElement; html: string; cls: string; off: boolean; dot: boolean; from: string; fit: number; snug?: Snug }
@@ -221,13 +238,13 @@ function thin() {
   let figs = 0;
   words0 = [];
   // (what a thing shows keeps its place whatever the zoom, so it goes first; its title grows upwards from it, where there is room)
-  const has = (id: string) => !!board.things.get(id)!.body && atlas.land.get(id)?.past !== 2;
+  const has = (id: string) => !!here(id)!.body && atlas.land.get(id)?.past !== 2;
   for (const { id, s, h } of order) if (has(id) && els.has(id)) kept.push([s.x, s.y + h / 2, s.w / 2, (s.h - h) / 2]);
   words0.push(...kept);
   figs = kept.length;
   for (const { id, s, h } of order) {
     const e = els.get(id),
-      t = board.things.get(id)!;
+      t = here(id)!;
     if (!e) continue;
     if (s.in) {
       // (gathered: a dot in its row, or on the card with its words)
@@ -413,8 +430,7 @@ const bounds = (z = 1) => {
     X = -Infinity,
     Y = -Infinity;
   for (const [id, s] of atlas.spots) {
-    const k =
-        board.things.get(id)?.body || (s.tier === 0 && !still) ? 0 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))) - 1,
+    const k = here(id)?.body || (s.tier === 0 && !still) ? 0 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))) - 1,
       g = s.w * k,
       v = ((s.h - (s.row ?? 0)) * k) / 2;
     x = Math.min(x, s.x - s.w / 2 - (s.dir < 0 ? g : 0));
@@ -499,7 +515,7 @@ function render(changed = new Set<string>()) {
   }
   const all = [...atlas.spots]
     .map(([id, s]) => {
-      const t = board.things.get(id)!,
+      const t = here(id)!,
         // (the row of dots at its foot is no part of its words)
         q = s.row ? { ...s, y: s.y - s.row / 2, h: s.h - s.row } : s,
         z = t.body ? sizeOf(board, t, s.tier, 2) : q;
@@ -582,7 +598,7 @@ const spotOf = (id: string): Spot | undefined => {
 function measure() {
   const got: [HTMLElement, Snug, number, number][] = [];
   for (const [id, e] of els) {
-    if (e.snug || board.things.get(id)?.body) continue;
+    if (e.snug || here(id)?.body) continue;
     const el = e.el.firstElementChild as HTMLElement,
       w = el?.offsetWidth,
       o = w && el.getBoundingClientRect();
@@ -703,8 +719,11 @@ function limb(p: Spot, k: Spot, P: Spot, K: Spot): string {
   } // (beneath it)
   const over = d * (inner - p.x) < p.w / 2 - 24,
     first = gap < 60,
-    x = first ? inner + d * Math.min(26, k.w / 2) : inner - d * 15; // (a branch of a centre)
-  if (over) return first ? `M${f(x)},${f(P.y + (sy * P.h) / 2)}L${f(x)},${f(K.y - (sy * K.h) / 2)}` : `M${f(x)},${f(foot)}${hook(x, foot)}`;
+    x = first ? inner + d * Math.min(26, k.w / 2) : inner - d * 15, // (a branch of a centre)
+    // (one that stands above has its row of dots between its words and the centre)
+    dots = sy < 0 && K.h < k.h ? (k.row ?? 0) : 0;
+  if (over)
+    return first ? `M${f(x)},${f(P.y + (sy * P.h) / 2)}L${f(x)},${f(K.y - (sy * K.h) / 2 + dots)}` : `M${f(x)},${f(foot)}${hook(x, foot)}`;
   const r = Math.min(70, Math.abs(x - outer), Math.abs((first ? head : k.y) - p.y));
   return (
     `M${f(from)},${f(p.y)}L${f(x - d * r)},${f(p.y)}Q${f(x)},${f(p.y)} ${f(x)},${f(p.y + sy * r)}` +
@@ -1023,7 +1042,7 @@ const pending = new Set<HTMLIFrameElement>(),
   big = $("#big");
 // (it has a place in the history, so Back, and a swipe on the phone, closes it and not the board)
 function openBig(id: string, back = false, from?: Element | null) {
-  if (!back) history.pushState({ big: id }, "");
+  if (!back) history.pushState({ leaf, big: id }, "");
   if (imageOf(id)) return look(id, 0, from);
   big.querySelector("b")!.textContent = board.things.get(id)?.text ?? "";
   big.querySelector("div")!.replaceChildren(frame(id, true));
@@ -1039,9 +1058,10 @@ function closeBig() {
   if (history.state?.big) history.back();
   else shutBig();
 }
-history.replaceState(null, "");
+history.replaceState({ leaf }, "");
 addEventListener("popstate", () => {
   const id = history.state?.big;
+  if (!first) turnTo(history.state?.leaf ?? home.leaf(), { quiet: true });
   if (id && board.things.has(id.split("#")[0])) openBig(id, true);
   else if (!big.hidden || shown.on) shutBig();
 });
@@ -1053,7 +1073,7 @@ const shown = viewer($("#shown"), {
       const l = pictured(),
         id = l[l.indexOf(history.state?.big) + by];
       if (!id) return;
-      history.replaceState({ big: id }, "");
+      history.replaceState({ leaf, big: id }, "");
       // (the map goes along behind it, so it's there to go back into)
       goTo(id, { select: !narrow() });
       look(id, by);
@@ -1111,6 +1131,184 @@ document.addEventListener("focusout", (e) => {
 });
 big.querySelector("button")!.onclick = closeBig;
 
+// ---- the pages of a board. Each is a map of its own, reckoned from the same log; its line on another map opens it, and so does the list at
+// the top. Where someone stood on a page is where they come back to
+const maps = new Map<string, { a: Atlas; n: number }>(),
+  cams = new Map<string, { x: number; y: number; z: number; of: string }>(),
+  /** (a map that has changed is looked at afresh) */ shape = () => JSON.stringify(bounds());
+let pages: Leaf[] = [];
+/** the map of one page, as things are now */
+function mapOf(id: string): Atlas {
+  const had = maps.get(id);
+  if (!had) {
+    const a = chart(log, people, undefined, id);
+    maps.set(id, { a, n: log.length });
+    return a;
+  }
+  if (had.n < log.length) {
+    const none = undoneIn(log);
+    for (const e of log.slice(had.n)) had.a.step(e, none);
+    had.n = log.length;
+  }
+  return had.a;
+}
+/** the page where something is: a page itself on its own, and what went behind another where that is */
+const pageWith = (id: string) => sheets(board).get(board.things.has(id) ? id : (board.aka.get(id) ?? "")) ?? "";
+const pageName = (id: string) => (pages.length ? pages : leaves(board)).find((p) => p.id === id)?.name ?? "";
+/** `quiet`: the address says it already */
+function turnTo(id: string, o: { quiet?: boolean } = {}) {
+  if (id && board.things.get(id)?.page === undefined) id = pageWith(id);
+  if (id === leaf) return;
+  cams.set(leaf, { ...cam, of: shape() });
+  pick(null);
+  say("", 0);
+  letGo(false);
+  leaf = id;
+  if (!o.quiet) history.pushState({ leaf }, "", home.at(leaf));
+  atlas = upTo === null ? mapOf(leaf) : chart(log, people, upTo, leaf);
+  board = atlas.board;
+  // (the same thing may stand on both, and is no less another map)
+  for (const e of els.values()) e.el.remove();
+  els.clear();
+  hills = new Map();
+  hand.hidden = true;
+  own = null;
+  follow = true;
+  render();
+  count();
+  const was = cams.get(leaf);
+  if (was?.of === shape()) {
+    follow = false;
+    Object.assign(cam, { x: was.x, y: was.y, z: was.z });
+    place(false, true);
+  } else open();
+  if (!still && !calm.matches) things.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: "ease-out" });
+  home.eyes?.(null, leaf);
+}
+/** the page they are on may have been given up, or put away with what it was about: then they are where its things are now */
+function settleOn() {
+  const now = leaf && board.things.get(leaf)?.page === undefined ? pageWith(leaf) : leaf;
+  if (now === leaf && atlas.leaf === leaf) return;
+  leaf = now;
+  history.replaceState({ ...history.state, leaf }, "", home.at(leaf));
+  atlas = mapOf(leaf);
+  board = atlas.board;
+  if (first) return;
+  for (const e of els.values()) e.el.remove();
+  els.clear();
+  cams.clear();
+  requestAnimationFrame(() => open());
+}
+/** a page they have just begun, or given to a branch: they go there when it has come */
+let arriving = "";
+function arrive() {
+  if (!arriving || board.things.get(arriving)?.page === undefined || upTo !== null) return;
+  const to = arriving,
+    from = leaf;
+  arriving = "";
+  turnTo(to);
+  cams.delete(from); // (its map has just become another)
+}
+
+const pageBar = $("#pages"),
+  leafButton = $("#leaf"),
+  backButton = $("#back"),
+  leafList = $("#leaves"),
+  leafNew = leafList.querySelector("input")!;
+/** the name at the top: quiet as long as there is one page, and with a dot when another has something new, or for them */
+function tellPages() {
+  pages = leaves(board);
+  const p = pages.find((x) => x.id === leaf),
+    l = calling();
+  pageBar.hidden = !board.things.size || still;
+  leafButton.firstElementChild!.textContent = p?.name ?? "";
+  pageBar.classList.toggle("one", pages.length < 2);
+  leafButton.classList.toggle(
+    "else",
+    [...l].some(([id, c]) => id !== leaf && (c.yours > 0 || c.fresh > 0)),
+  );
+  backButton.hidden = !leaf;
+  if (leaf) backButton.title = `Back to “${pageName(p?.in ?? "")}”`;
+  backButton.setAttribute("aria-label", backButton.title);
+  if (!leafList.hidden) fillPages();
+}
+/** what waits on each page: how much is for them, and how much is new */
+function calling() {
+  const out = new Map(pages.map((p) => [p.id, { yours: 0, fresh: 0 }]));
+  if (pages.length < 2 || upTo !== null) return out;
+  const at = sheets(board);
+  for (const t of forMe()) out.get(at.get(t.id)!)!.yours++;
+  for (const t of fresh()) out.get(at.get(t.id)!)!.fresh++;
+  return out;
+}
+/** the pages, each under the one its line stands on */
+function fillPages() {
+  const l = calling(),
+    rows: { p: Leaf; deep: number }[] = [],
+    add = (p: Leaf, deep: number) => {
+      if (rows.some((r) => r.p === p)) return;
+      rows.push({ p, deep });
+      for (const k of pages) if (k.id && k.in === p.id && p.id) add(k, deep + 1);
+    };
+  for (const p of pages) if (!p.id || !p.in) add(p, 0);
+  for (const p of pages) add(p, 0);
+  leafList.firstElementChild!.innerHTML = rows
+    .map(({ p, deep }) => {
+      const c = l.get(p.id)!,
+        side = c.yours
+          ? `<span class="mine">${c.yours} for you</span>`
+          : c.fresh
+            ? `<span class="mine">${c.fresh} new</span>`
+            : `<span>${p.ids.length - 1}</span>`;
+      return `<button role="option" aria-selected="${p.id === leaf}" data-leaf="${esc(p.id)}" style="--deep:${Math.min(deep, 3)}"${p.id && board.things.get(p.id)!.state === "dropped" ? ` class="past"` : ""}><span dir="auto">${esc(p.name)}</span>${side}</button>`;
+    })
+    .join("");
+  leafList.querySelector("form")!.hidden = upTo !== null;
+}
+function listPages(show: boolean, keys = true) {
+  if (show && pageBar.hidden) return;
+  leafList.hidden = !show;
+  leafButton.setAttribute("aria-expanded", String(show));
+  if (!show) return stage.focus({ preventScroll: true });
+  leafNew.value = "";
+  fillPages();
+  if (keys) leafList.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+}
+leafButton.onclick = () => listPages(!!leafList.hidden, !matchMedia("(pointer:coarse)").matches);
+backButton.onclick = () => turnTo(pages.find((p) => p.id === leaf)?.in ?? "");
+leafList.addEventListener("click", (e) => {
+  const to = (e.target as HTMLElement).closest<HTMLElement>("[data-leaf]");
+  if (!to) return;
+  listPages(false);
+  turnTo(to.dataset.leaf!);
+});
+leafList.addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Escape") return listPages(false);
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const l = [...leafList.querySelectorAll<HTMLElement>("[data-leaf], input")];
+  l[(l.indexOf(document.activeElement as HTMLElement) + (e.key === "ArrowDown" ? 1 : -1) + l.length) % l.length]?.focus();
+});
+leafList.querySelector("form")!.onsubmit = async (e) => {
+  e.preventDefault();
+  const text = leafNew.value.trim();
+  if (!text) return leafNew.focus();
+  const err = await post("page", { text });
+  if (err) return say(err);
+  listPages(false);
+  arriving = answered.id ?? "";
+  arrive();
+};
+addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!leafList.hidden && !leafList.contains(e.target as Node) && !leafButton.contains(e.target as Node)) listPages(false);
+  },
+  true,
+);
+
 // ---- looking closer
 function mark() {
   for (const e of things.querySelectorAll(".sel")) e.classList.remove("sel");
@@ -1119,6 +1317,12 @@ function mark() {
   wire();
 }
 function goTo(id: string, o: { select?: boolean } = {}) {
+  // (what is on another page is shown there; a page itself is all of it)
+  const to = pageWith(id);
+  if (to !== leaf) {
+    turnTo(to);
+    if (to === id) return;
+  }
   if (o.select !== false) pick(id);
   if (boxOf(id)) show(around(id), { max: 1, min: narrow() ? 0.72 : 0.8 });
   if (cam.z >= 0.72) {
@@ -1157,7 +1361,7 @@ function pick(id: string | null) {
   body.classList.toggle("picked", !!id); // (pictures come to full strength)
   sel = id && board.things.has(id) ? id : null;
   if (using !== sel) using = null;
-  home.eyes?.(sel);
+  home.eyes?.(sel, leaf);
   mark();
   stir();
   detail();
@@ -1239,7 +1443,11 @@ function detail(err = "") {
     return;
   }
   const holds = [...board.things.values()].filter((x) => x.rests.includes(t.id)),
-    go = (x: Thing) => `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a></dd>`,
+    at = sheets(board),
+    go = (x: Thing) => {
+      const on = at.get(x.id)!;
+      return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
+    },
     page = t.body?.t === "html",
     tied = ties(board)
       .filter((l) => !l.rests && (l.a === t.id || l.z === t.id))
@@ -1288,6 +1496,11 @@ function detail(err = "") {
       act(`data-act="down"`, "Lower", "stands out less") +
       act(`data-act="link"`, "Link", "tie it to something else") +
       (below(t.id) > 4 && !on.has("~tidy") ? act(`data-act="tidy"`, "Tidy", "to what stands now") : "") +
+      (t.page !== undefined
+        ? act(`data-act="unpage"`, "Rejoin", "back on the map it left")
+        : t.id === pages[0]?.middle
+          ? ""
+          : act(`data-act="page"`, "Page", "a map of its own")) +
       "<hr>" +
       (t.state
         ? act(`data-do=""`, "Reopen", "it isn't decided after all")
@@ -1559,6 +1772,20 @@ panel.addEventListener("click", async (e) => {
     } else if (more === "unfold") {
       const err = await post("unfold", { id: sel });
       if (err) detail(err);
+    } else if (more === "page") {
+      const id = sel,
+        name = glance(board.things.get(id)!).head;
+      arriving = id;
+      const err = await post("page", { id, page: true });
+      if (err) {
+        arriving = "";
+        return detail(err);
+      }
+      arrive();
+      say(`“${cut(name, 34)}” has a page of its own. Its line stays where it was`);
+    } else if (more === "unpage") {
+      const err = await post("page", { id: sel, page: false });
+      if (err) detail(err);
     } else if (more === "link") {
       linking = sel;
       body.classList.add("linking");
@@ -1687,7 +1914,8 @@ stage.addEventListener("pointerdown", (e) => {
   if (upTo !== null || linking || (e.target as HTMLElement).closest("a,.page.live:not(.peek)")) return;
   const touch = e.pointerType === "touch",
     at = { x: e.clientX, y: e.clientY };
-  if (id && !body.classList.contains("far")) {
+  // (what a page is about stays in its middle)
+  if (id && id !== leaf && !body.classList.contains("far")) {
     if (touch)
       holdT = window.setTimeout(() => {
         if (moved < 6 && down.size === 1) {
@@ -1788,6 +2016,7 @@ stage.addEventListener("click", async (e) => {
   const go = el.closest<HTMLElement>("[data-go]");
   if (go) return goTo(go.dataset.go!);
   if (el.closest("a[href]")) return;
+  if (id && here(id)?.holds !== undefined) return turnTo(id);
   if (body.classList.contains("far") && id) return goTo(id);
   const fig = el.closest<HTMLElement>("[data-fig]");
   if (fig) return use(fig, e.clientX, e.clientY);
@@ -1803,8 +2032,15 @@ let peekT = 0;
 stage.addEventListener("pointerover", (e) => {
   if (e.pointerType !== "mouse") return;
   // (pointed at, a row of dots says what it holds)
-  const at = thingAt(e),
-    row = (at && atlas.spots.get(at)?.in) || ((e.target as HTMLElement).id === "fan" ? fan.of : "");
+  const at = thingAt(e);
+  pointedAt(
+    (at && atlas.spots.get(at)?.in) || ((e.target as HTMLElement).id === "fan" ? fan.of : ""),
+    (e.target as HTMLElement).closest<HTMLElement>("[data-fig]")?.dataset.fig ?? null,
+  );
+});
+// (on the bar, the panel or the name of the page they point at nothing on the map)
+stage.addEventListener("pointerleave", (e) => e.pointerType === "mouse" && pointedAt("", null));
+function pointedAt(row: string, id: string | null) {
   clearTimeout(peekT);
   if (row !== peek)
     peekT = window.setTimeout(
@@ -1816,7 +2052,6 @@ stage.addEventListener("pointerover", (e) => {
       },
       row ? 120 : 320,
     );
-  const id = (e.target as HTMLElement).closest<HTMLElement>("[data-fig]")?.dataset.fig ?? null;
   clearTimeout(overT);
   if (id !== over)
     overT = window.setTimeout(
@@ -1827,7 +2062,7 @@ stage.addEventListener("pointerover", (e) => {
       },
       id ? 140 : 260,
     );
-});
+}
 stage.addEventListener("dblclick", (e) => {
   if (!thingAt(e) && upTo === null) openSpark({ x: e.clientX, y: e.clientY });
 });
@@ -1861,7 +2096,7 @@ async function putSpark() {
   words.value = "";
   keep("", "");
   attach("", rest);
-  const err = await sendWith(pic, { text, ...(at && { at }) });
+  const err = await sendWith(pic, { text, ...(at && { at }), ...(leaf && { leaf }) });
   if (err) {
     giveBack("", text, pic, err);
     sparkAt = at;
@@ -2030,6 +2265,9 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
     step(arrow[0], arrow[1]);
   } else if (k === "Escape") {
     linking ? endLink() : upTo !== null ? endReplay() : pick(null);
+  } else if (k === "Enter" && sel && here(sel)?.holds !== undefined && (e.target === stage || e.target === body)) {
+    e.preventDefault();
+    turnTo(sel);
   } else if (k === "Enter" && sel && (e.target === stage || e.target === body)) {
     e.preventDefault();
     panel.querySelector("textarea")?.focus();
@@ -2055,6 +2293,9 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
   } else if (k === "c") {
     e.preventDefault();
     openSpark(null);
+  } else if (k === "p") {
+    e.preventDefault();
+    listPages(true);
   } else if (k === "n") nextNew();
   else if (k === "r") upTo === null ? startReplay() : endReplay();
   else if (k === "/") {
@@ -2092,13 +2333,10 @@ function lastTidy(): { s: string; from: number } | null {
   return e
     ? {
         s: e.s!,
-        from: chart(
-          log.slice(
-            0,
-            log.findIndex((x) => x.s === e.s),
-          ),
-          people,
-        ).board.things.size,
+        from: replay(
+          log,
+          log.findIndex((x) => x.s === e.s),
+        ).things.size,
       }
     : null;
 }
@@ -2127,14 +2365,21 @@ function tidied() {
 // ---- what's new since you were last here
 let newAt = 0,
   yourAt = 0;
-const forMe = () => putTo(board).filter((t) => t.to === people[0] && elOf(t.id)); // (what an agent put to this person)
+/** first what is on this page, then the others in their order */
+const byPage = (l: Thing[]) => {
+  if (pages.length < 2) return l;
+  const at = sheets(board),
+    n = (t: Thing) => (at.get(t.id) === leaf ? -1 : pages.findIndex((p) => p.id === at.get(t.id)));
+  return [...l].sort((a, b) => n(a) - n(b));
+};
+const forMe = () => byPage(putTo(board).filter((t) => t.to === people[0])); // (what an agent put to this person)
 function nextYours() {
   const f = forMe();
   if (!f.length) return;
   mine();
   goTo(f[yourAt++ % f.length].id);
 }
-const fresh = () => [...board.things.values()].filter((t) => t.n >= newFrom && !people.includes(t.nBy) && elOf(t.id));
+const fresh = () => byPage([...board.things.values()].filter((t) => t.n >= newFrom && !people.includes(t.nBy)));
 function nextNew() {
   const f = fresh();
   if (!f.length) return;
@@ -2152,6 +2397,7 @@ function nextNew() {
   }
 }
 function count() {
+  tellPages();
   const n = fresh().length,
     b = $("#fresh");
   b.hidden = !n || upTo !== null;
@@ -2175,10 +2421,11 @@ function at(n: number) {
   slider.value = String(upTo);
   const e = log[upTo - 1];
   clock.textContent = `${e.by}, ${new Date(e.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
-  atlas = chart(log, people, upTo);
+  atlas = chart(log, people, upTo, leaf);
   board = atlas.board;
   body.classList.add("scrub");
   render();
+  tellPages();
   const last = [...board.things.values()].filter((t) => t.n === upTo! - 1).at(-1);
   if (last) handAt(last.id, e.by);
 }
@@ -2198,8 +2445,9 @@ function endReplay() {
   time.hidden = true;
   hand.hidden = true;
   body.classList.remove("scrub");
-  atlas = chart(log, people);
+  atlas = mapOf(leaf);
   board = atlas.board;
+  settleOn();
   render();
   count();
   detail();
@@ -2288,13 +2536,19 @@ function search() {
         show: "to try",
         note: "note",
       })[t.kind];
+  const at = sheets(board);
   const things = [...board.things.values()]
     .filter((t) => !w.length || ok(t.id + " " + t.text))
     .sort((a, b) => (atlas.land.get(b.id)?.up ?? 0) - (atlas.land.get(a.id)?.up ?? 0))
     .slice(0, 30)
     .map((t) => ({
       text: t.text,
-      side: side(t),
+      side: [
+        t.page !== undefined ? "page" : side(t),
+        at.get(t.id) !== leaf && at.get(t.id) !== t.id && `on ${cut(pageName(at.get(t.id)!), 24)}`,
+      ]
+        .filter(Boolean)
+        .join(", "),
       go: () => {
         mine();
         goTo(t.id);
@@ -2314,7 +2568,7 @@ function search() {
   const last = lastTidy(),
     tidies = [
       ...(ok("tidy this map") && board.things.size > 7 && !on.has("~tidy")
-        ? [{ text: "Tidy this map", side: "to what stands now", go: () => tidy() }]
+        ? [{ text: leaf ? "Tidy this page" : "Tidy this map", side: "to what stands now", go: () => tidy(leaf || undefined) }]
         : []),
       ...(last && ok("undo the tidying")
         ? [{ text: "Undo the last tidying", side: `${last.from} things before`, go: () => untidy(last.s) }]
@@ -2451,7 +2705,17 @@ function grew(news: Entry[]) {
       ),
     ),
   ];
-  if (!ids.length) return false;
+  if (!ids.length) {
+    // (what came of it may be on another page)
+    const there = back
+      ? undefined
+      : news
+          .filter((e) => !people.includes(e.by))
+          .flatMap((e) => e.ops.flatMap((o) => (o.op === "add" && board.things.has(o.id) && within(o.id, own!) ? [o.id] : [])))
+          .at(-1);
+    if (there) offer(`${named(news.at(-1)!.by)} answered on “${cut(pageName(pageWith(there)), 30)}”`, () => goTo(there));
+    return !!there;
+  }
   if (staying) {
     lead(ids);
     return true;
@@ -2515,6 +2779,7 @@ function renew() {
     !spark.hidden ||
     !menu.hidden ||
     !keys.hidden ||
+    !leafList.hidden ||
     !$("#big").hidden
   )
     return;
@@ -2557,17 +2822,16 @@ function hearAll(d: Heard) {
     people = d.people!;
     if (first) newFrom = d.seen && d.seen.n < log.length ? d.seen.n : Infinity;
   } else log = log.concat(add);
+  if (d.all || add.some((e) => e.ops.some((o) => o.op === "undo"))) maps.clear();
   if (upTo !== null) {
     slider.max = String(log.length);
     if (newFrom === Infinity && log.slice(before).some((e) => !people.includes(e.by))) newFrom = before;
     return;
   }
-  if (d.all || add.some((e) => e.ops.some((o) => o.op === "undo"))) atlas = chart(log, people);
-  else {
-    const none = undoneIn(log);
-    for (const e of add) atlas.step(e, none);
-  }
+  atlas = mapOf(leaf);
   board = atlas.board;
+  if (first && still && wanted && board.things.has(wanted)) leaf = pageWith(wanted);
+  settleOn();
   movedAlong();
   const news = first ? [] : d.all ? log.slice(before) : add,
     ids = new Set(
@@ -2599,6 +2863,7 @@ function hearAll(d: Heard) {
     if (e && !grew(news) && id && follow) keepUp(id);
   }
   tidied();
+  arrive();
 }
 /** the first look at a board. On a phone not all of it fits: then as much of what stands high as can be seen whole, and as few words as possible cut by the edge */
 function open() {
@@ -2611,7 +2876,7 @@ function open() {
     all = [...atlas.spots]
       .filter(([, s]) => s.tier > 0)
       .map(([id, s]) => {
-        const g = board.things.get(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))),
+        const g = here(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))),
           W = s.w * g,
           H = s.h * g,
           x = s.dir > 0 ? s.x - s.w / 2 : s.dir < 0 ? s.x + s.w / 2 - W : s.x - W / 2;
@@ -2637,6 +2902,8 @@ function open() {
 }
 /** while nobody has touched the camera, it stays with the work */
 function keepUp(id: string) {
+  // (something on another page: a dot at the top says so, and nobody is taken there)
+  if (!atlas.spots.has(id)) return;
   const b = bounds();
   if (!narrow() && Math.min(innerWidth / b.w, innerHeight / b.h) > 0.5) seeAll();
   else show(around(id), { max: 1, min: 0.62 });
@@ -2654,9 +2921,13 @@ const wanted = query.get("at");
 W.reframe = () => {
   const pad = 44;
   let b = bounds();
-  if (wanted && atlas.spots.has(wanted)) {
+  if (wanted && wanted !== leaf && atlas.spots.has(wanted)) {
     // (the thing, all that grew from it, and what it's tied to; the rest steps out of the picture)
-    const near = new Set(ties(board).flatMap((l) => (l.a === wanted ? [l.z] : l.z === wanted ? [l.a] : [])));
+    const near = new Set(
+      ties(board)
+        .flatMap((l) => (l.a === wanted ? [l.z] : l.z === wanted ? [l.a] : []))
+        .filter((i) => atlas.spots.has(i)),
+    );
     let x = Infinity,
       y = Infinity,
       X = -Infinity,
@@ -2669,14 +2940,14 @@ W.reframe = () => {
         Y = Math.max(Y, s.y + s.h / 2);
       },
       on = new Set<string>(),
-      up = board.things.get(wanted)!.parent,
+      up = here(wanted)!.parent,
       off = (s: Spot, d: number) => s.x + s.w / 2 < x - d || s.x - s.w / 2 > X + d || s.y + s.h / 2 < y - d || s.y - s.h / 2 > Y + d;
     // (what someone put far away from it would only make the picture empty: it's named instead)
     const apart: string[] = [],
       inside = (id: string) => {
         on.add(id);
         add(atlas.spots.get(id)!);
-        for (const t of board.things.values()) if (t.parent === id) waiting.add(t.id);
+        for (const t of atlas.seen.things.values()) if (t.parent === id) waiting.add(t.id);
       },
       waiting = new Set<string>();
     inside(wanted);
@@ -2738,7 +3009,7 @@ async function settleDown() {
   await document.fonts.ready;
   await Promise.all([...things.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
   for (let i = 0; i < 60 && pending.size; i++) await new Promise((r) => setTimeout(r, 50));
-  if (wanted) W.reframe();
+  if (wanted && wanted !== leaf) W.reframe();
   else if (narrow()) {
     open();
     W.frame = null;
@@ -2762,6 +3033,10 @@ home.live(
 W.board = {
   cam,
   open: (id: string) => goTo(id),
+  turn: (id: string) => turnTo(id),
+  get leaf() {
+    return leaf;
+  },
   place,
   get board() {
     return board;

@@ -1,6 +1,20 @@
 // Where things are on the map. Nobody has to say: a new thing goes beside what it belongs to, pointing outward, and what is already there
 // keeps its side and its order. It follows from the log alone, so everyone sees the same map.
-import { apply, childrenOf, empty, glance, wide, type Board, type Body, type Entry, type Op, type Thing } from "./core.ts";
+import {
+  apply,
+  childrenOf,
+  empty,
+  glance,
+  leaves,
+  replay,
+  view,
+  wide,
+  type Board,
+  type Body,
+  type Entry,
+  type Op,
+  type Thing,
+} from "./core.ts";
 import { ground, type Ground } from "./salience.ts";
 
 /** a thing's place: the middle of its box */
@@ -112,8 +126,8 @@ const NARROW = /[iljI.,:;'’!|()[\] ]/,
   PICTURE = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u,
   JOINED = /[\u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]/u;
 /** what stands in a line and is no letter, as far as its room goes: a letter of code, a space in code, the edge of code, the mark of what's settled */
-const AS = { code: "\ue000", gap: "\ue001", edge: "\ue002", mark: "\ue003", talk: "\ue004" },
-  OWN: Record<string, number> = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35 };
+const AS = { code: "\ue000", gap: "\ue001", edge: "\ue002", mark: "\ue003", talk: "\ue004", leaf: "\ue005" },
+  OWN: Record<string, number> = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35, [AS.leaf]: 0.6 };
 const letter = (c: string) =>
   OWN[c] ??
   (wide(c) === 2
@@ -212,16 +226,28 @@ export function sizeOf(b: Board, t: Thing, tier: number, past: 0 | 1 | 2 = 0): {
   const said =
       spoken(b, glance(t).head) +
       (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") +
-      (t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""),
+      // (on the line of a page stands how much is on it, and not how much was said)
+      (t.holds !== undefined
+        ? AS.leaf + AS.code.repeat(String(t.holds).length)
+        : t.talk.length
+          ? AS.talk + AS.gap.repeat(String(t.talk.length).length)
+          : ""),
     // (a table may name other things, whose words may change)
     as =
       t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("[")))
         ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c))))
         : said;
+  if (t.away && past !== 2) return withAway(sizeOf(b, { ...t, away: undefined }, tier, past), t.away);
   let l = sizes.get(t);
   if (l?.as !== as) sizes.set(t, (l = { as, l: [] }));
   return (l!.l[tier * 3 + past] ??= reckon(b, t, said, tier, past));
 }
+/** under the words of a thing stands the page that something it is tied to is on */
+const withAway = (s: { w: number; h: number }, l: NonNullable<Thing["away"]>) => ({
+  w: Math.max(s.w, Math.ceil(ems(awayName(l)) * 12 * 1.04) + 20 + PAD.x * 2),
+  h: s.h + 19,
+});
+export const awayName = (l: NonNullable<Thing["away"]>) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
 function reckon(b: Board, t: Thing, said: string, tier: number, past: 0 | 1 | 2): { w: number; h: number } {
   const k = TYPE[tier],
     glyph = GLYPHED.has(t.kind) ? 18 : 0,
@@ -303,6 +329,7 @@ const SHAPE = 1.55,
  */
 export class Atlas {
   board: Board = empty();
+  /** what is on the page it draws: all of the board, as long as that has one page */ seen: Board = this.board;
   spots = new Map<string, Spot>();
   land = new Map<string, Ground>();
   private column = new Map<string, { of: string; c: number }>();
@@ -312,7 +339,10 @@ export class Atlas {
   private tried = new Map<string, number>();
   private had = new Map<string, { is: string; boxes: Box[] }>();
   /** the thing in the middle */ centre = "";
-  constructor(public people: string[] = []) {}
+  constructor(
+    public people: string[] = [],
+    /** the page it draws: the thing in its middle; "" for the first */ public leaf = "",
+  ) {}
 
   /** Take in one entry; `undone` are the ones taken back. */
   step(e: Entry, undone: Set<string>) {
@@ -320,9 +350,9 @@ export class Atlas {
       for (const op of e.ops) {
         apply(this.board, op, e);
         // (dealt out afresh: every branch forgets which side and column it had. What was put somewhere by hand stays)
-        if (op.op === "anew") {
+        if (op.op === "anew" && (op.on ?? this.leaf) === this.leaf) {
           for (const m of [this.slot, this.column, this.tried, this.had]) m.clear();
-          for (const id of [...this.at.keys()]) if (id !== this.centre && !this.board.things.get(id)?.pin) this.at.delete(id);
+          for (const id of [...this.at.keys()]) if (id !== this.centre && !this.seen.things.get(id)?.pin) this.at.delete(id);
         }
       }
     this.board.n++;
@@ -330,10 +360,11 @@ export class Atlas {
   }
 
   private lay() {
-    const b = this.board,
+    const whole = this.board,
+      b = (this.seen = view(whole, this.leaf)),
       kids = childrenOf(b),
       size = new Map<string, Box>();
-    this.land = ground(b, this.people);
+    this.land = ground(whole, this.people, this.leaf);
     // What matters little shows no words from afar, so it takes no room for them: two and more of those under a thing are gathered into one
     // row of dots at its foot, and what grew from them hangs from that thing. (One alone may as well say what it says)
     const small = new Set<string>(),
@@ -345,7 +376,7 @@ export class Atlas {
       };
     for (const t of b.things.values()) {
       const g = this.land.get(t.id)!;
-      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2)) small.add(t.id);
+      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined) small.add(t.id);
     }
     for (const t of b.things.values())
       if (!small.has(t.id)) {
@@ -368,7 +399,7 @@ export class Atlas {
     for (const t of b.things.values()) {
       if (small.has(t.id)) continue;
       const g = this.land.get(t.id)!,
-        { w, h } = sizeOf(b, t, g.tier, g.past),
+        { w, h } = sizeOf(whole, t, g.tier, g.past),
         n = rows.get(t.id)?.length ?? 0,
         per = Math.max(10, Math.floor((w - PAD.x * 2) / DOT)),
         row = n && Math.ceil(n / per) * DOT + 3;
@@ -764,6 +795,10 @@ function seek(near: Near, l: Box[], from: { x: number; y: number }, air: number)
  * another goes along with it. And the branches are dealt out afresh, if that helps. Nothing, when the map is as good as it was.
  */
 export function closer(log: Entry[], people: string[]): Op[] {
+  // (each page by itself)
+  return leaves(replay(log)).flatMap((l) => closerOn(log, people, l.id));
+}
+function closerOn(log: Entry[], people: string[], leaf: string): Op[] {
   const at = new Map<string, { x: number; y: number }>(),
     wide = (a: Atlas) => {
       const l = [...a.spots.values()];
@@ -774,17 +809,18 @@ export function closer(log: Entry[], people: string[]): Op[] {
       );
     },
     ops = (to: Map<string, { x: number; y: number }>): Op[] => [
-      { op: "anew" },
+      { op: "anew", on: leaf },
       ...[...to].map(([id, pin]) => ({ op: "set", id, pin }) as const),
     ],
-    draw = (to: Map<string, { x: number; y: number }>) => chart([...log, { id: "closer", at: 0, by: "", ops: ops(to) }], people);
-  const was = chart(log, people);
+    draw = (to: Map<string, { x: number; y: number }>) =>
+      chart([...log, { id: "closer", at: 0, by: "", ops: ops(to) }], people, undefined, leaf);
+  const was = chart(log, people, undefined, leaf);
   if (was.spots.size < 2) return [];
   let a = draw(at),
     least = wide(a);
   // (what grows from the middle makes room for what comes near, so it takes a few rounds to come to rest)
   for (let round = 0; round < 4; round++) {
-    const { things } = a.board,
+    const { things } = a.seen,
       isle = (id: string): string => {
         const t = things.get(id)!;
         return t.pin || !t.parent ? id : isle(t.parent);
@@ -824,9 +860,9 @@ export function closer(log: Entry[], people: string[]): Op[] {
   }
   return least < wide(was) * 0.9 ? ops(at) : [];
 }
-export function chart(log: Entry[], people: string[], upTo = log.length): Atlas {
+export function chart(log: Entry[], people: string[], upTo = log.length, leaf = ""): Atlas {
   const undone = undoneIn(log.slice(0, upTo)),
-    a = new Atlas(people);
+    a = new Atlas(people, leaf);
   for (const e of log.slice(0, upTo)) a.step(e, undone);
   return a;
 }

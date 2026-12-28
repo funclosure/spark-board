@@ -4,10 +4,13 @@ import {
   asked,
   childrenOf,
   firmness,
+  leaves,
   path,
   plural,
+  sheets,
   sparks,
   thin,
+  trunk,
   words,
   type Board,
   type Entry,
@@ -41,11 +44,23 @@ export function outline(
     max = o.max ?? Infinity,
     cache = new Map<string, string>(),
     land = ground(b, o.people ?? []);
-  const line = (t: Thing) => {
-    let s = cache.get(t.id);
+  const at = sheets(b),
+    pages = leaves(b);
+  // (a page has a part of its own further down; where it hangs, only its line stands)
+  const line = (t: Thing, door = false) => {
+    let s = cache.get(t.id + (door ? " door" : ""));
     if (s === undefined) {
-      const f = sure.get(t.id)!;
-      cache.set(t.id, (s = lineOf(t, { home: o.home, sure: f.sure, because: f.because, far: o.far, brief: max !== Infinity })));
+      const f = sure.get(t.id)!,
+        n = door ? pages.find((l) => l.id === t.id)!.ids.length - 1 : 0;
+      s = lineOf(t, {
+        home: o.home,
+        sure: f.sure,
+        because: f.because,
+        far: o.far,
+        brief: max !== Infinity,
+        ...(door && { leaf: plural(n, "thing") }),
+      });
+      cache.set(t.id + (door ? " door" : ""), s);
     }
     return s;
   };
@@ -53,7 +68,7 @@ export function outline(
   const all = o.at ? [b.things.get(o.at)!, ...under(o.at)] : under(null),
     top = o.at ? b.things.get(o.at)!.parent : null;
   const up = (id: string) => {
-    const p = path(b, id),
+    const p = trunk(b, id),
       i = top ? p.indexOf(top) : -1;
     return i < 0 ? p : p.slice(0, i);
   };
@@ -88,25 +103,45 @@ export function outline(
   };
   const show = (t: Thing, d: number) => {
     const pad = "  ".repeat(d);
+    if (d && t.page !== undefined) return void out.push(pad + line(t, true));
     out.push(pad + line(t));
     if (o.bodies && t.body) out.push(...bodyLines(t.body, o.code).map((l) => pad + "  " + l));
     const left: Thing[] = [];
-    for (const k of kids(t.id)) keep.has(k.id) ? show(k, d + 1) : left.push(k, ...under(k.id));
+    // (a page is told of wherever its line stands, also when there are no words to spare for what is on it)
+    for (const k of kids(t.id))
+      keep.has(k.id) || (k.page !== undefined && !o.only)
+        ? show(k, d + 1)
+        : left.push(k, ...under(k.id).filter((x) => at.get(x.id) === at.get(k.id)));
     if (left.length && !o.only) {
       out.push(pad + "  " + rest(left));
       hidden += left.length;
     }
   };
-  const roots = o.at
-    ? [b.things.get(o.at)!]
-    : max === Infinity
-      ? kids(null)
-      : [...kids(null)].sort((x, y) => land.get(y.id)!.up - land.get(x.id)!.up);
-  const left: Thing[] = [];
-  for (const t of roots) keep.has(t.id) ? show(t, 0) : left.push(t, ...under(t.id));
-  if (left.length && !o.only) {
-    out.push(rest(left));
-    hidden += left.length;
+  const high = (l: Thing[]) => (max === Infinity ? l : [...l].sort((x, y) => land.get(y.id)!.up - land.get(x.id)!.up)),
+    inside = new Set(all.map((t) => t.id)),
+    loose = kids(null).filter((t) => t.page === undefined);
+  // (the first page, or the branch that was asked for; then every page there is, or that hangs in that branch, each with what stands loose on it)
+  for (const { id } of o.at ? [{ id: "" }, ...pages.filter((l) => l.id !== o.at && inside.has(l.id))] : pages) {
+    const roots =
+        o.at && !id
+          ? [b.things.get(o.at)!, ...(b.things.get(o.at)!.page === undefined ? [] : loose.filter((t) => at.get(t.id) === o.at))]
+          : [...(id ? [b.things.get(id)!] : []), ...high(loose.filter((t) => at.get(t.id) === id))],
+      left: Thing[] = [];
+    if (id) {
+      if (![...keep].some((i) => at.get(i) === id)) {
+        // (nothing of it fits: it is named all the same)
+        if (o.only) continue;
+        out.push("", `PAGE ${line(b.things.get(id)!, true)}`);
+        hidden += pages.find((l) => l.id === id)!.ids.length;
+        continue;
+      }
+      out.push("", "PAGE");
+    }
+    for (const t of roots) keep.has(t.id) || t.id === id ? show(t, 0) : left.push(t, ...under(t.id).filter((x) => at.get(x.id) === id));
+    if (left.length && !o.only) {
+      out.push(rest(left));
+      hidden += left.length;
+    }
   }
   const said = ties(b).filter(
     (l) =>
@@ -132,7 +167,9 @@ export function closeUp(
     sure = firmness(b),
     out: string[] = [],
     g = ground(b, people).get(id)!;
-  const above = path(b, id).slice(1).reverse();
+  const above = path(b, id).slice(1).reverse(),
+    leaf = sheets(b).get(id)!;
+  if (leaf && leaf !== id) out.push(`on the page [${leaf}] ${b.things.get(leaf)!.text}`);
   if (above.length) out.push("in " + above.map((i) => `[${i}] ${b.things.get(i)!.text}`).join(" › "));
   out.push(outline(b, { at: id, bodies: true, home, people, code }).text);
   if (t.body?.t === "html" && !code)
@@ -228,7 +265,7 @@ export function standing(
     land = ground(b, o.people),
     all = [...b.things.values()],
     out: string[] = [],
-    gone = (t: Thing) => path(b, t.id).some((i) => b.things.get(i)!.state === "dropped"),
+    gone = (t: Thing) => trunk(b, t.id).some((i) => b.things.get(i)!.state === "dropped"),
     told = new Set<string>();
   const say = (t: Thing) => {
       const f = sure.get(t.id)!;
@@ -247,6 +284,16 @@ export function standing(
   out.push(
     `${name}: ${plural(all.length, "thing")}, ${plural(open.length, "open question")}${last ? `. Last change ${ago(last.at)} by ${last.by}` : ""}`,
   );
+  const pages = leaves(b);
+  if (pages.length > 1)
+    out.push(
+      "",
+      "PAGES, each a map of its own",
+      ...pages.map((l) => {
+        const n = open.filter((t) => l.ids.includes(t.id)).length;
+        return `  ${l.id ? `[${l.id}] ` : "the first: "}${l.name}, ${plural(l.ids.length, "thing")}${n ? `, ${n} open` : ""}`;
+      }),
+    );
   const w = sparks(b, o.people);
   if (w.length) out.push("", "WAITING FOR YOU", ...w.map((s) => "  " + spark(b, s)));
   const yours = asked(b, sure);
@@ -295,6 +342,21 @@ export function standing(
         ];
       }),
     );
+  // (a map that has to be read in parts, and a branch in it that is a subject by itself)
+  const full = pages.filter((l) => l.ids.length > 90).sort((x, y) => y.ids.length - x.ids.length)[0],
+    size = (t: Thing): number => 1 + (t.page !== undefined ? 0 : kids(t.id).reduce((n, k) => n + size(k), 0)),
+    part =
+      full &&
+      full.ids
+        .map((i) => b.things.get(i)!)
+        .filter((t) => t.id !== full.middle && t.page === undefined && !gone(t))
+        .map((t) => ({ t, n: size(t) }))
+        .sort((x, y) => y.n - x.n)[0];
+  if (part && part.n > 14)
+    out.push(
+      "",
+      `CROWDED: ${full.ids.length} things on ${full.id ? `the page [${full.id}]` : "the first page"}. [${part.t.id}] holds ${part.n} of them: "page ${part.t.id}" gives it a map of its own and leaves its line there. Ask first, if people look at this board`,
+    );
   const weak = thin(b, (id) => land.get(id)!.up);
   if (weak.length)
     out.push("", "THIN", ...weak.slice(0, 6).map((x) => "  " + x), ...(weak.length > 6 ? [`  … ${weak.length - 6} more`] : []));
@@ -319,4 +381,8 @@ export function standing(
 export const spark = (b: Board, { id, t, said }: Spark) =>
   said
     ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} [${t.id}] “${t.text}”, says: “${said.text}”   [${id}]`
-    : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent)!.text}` : ", on its own"}`;
+    : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent)!.text}` : ", on its own"}${onPage(b, t)}`;
+const onPage = (b: Board, t: Thing) => {
+  const leaf = sheets(b).get(t.id)!;
+  return leaf && leaf !== t.id && leaf !== t.parent ? `, on the page [${leaf}] ${b.things.get(leaf)!.text}` : "";
+};

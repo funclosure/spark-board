@@ -72,6 +72,11 @@ KEEP IT TRUE   a question that has its answer says it: edit name: One map per pr
        board tidy [name]           when a board, or a branch, has gathered more talk than it needs: how to bring it back
                                    to what stands now, and all of it to work from. People have a button for it.
        board closer                draws what stands far apart together, once what was in between has gone
+PAGES  A board can have pages, each a map of its own, for a branch that has grown into a subject by itself. Everything stays one board:
+       names, ties and searches go across. (Not the small working pages of "try".)
+       page name                   gives that branch a page; one line stays where it was, and opens it
+       page [short] Some words     begins a new one. Indented under a thing, its line hangs there       unpage name   back on the map
+       board look name             a page as it looks; its things are added with "under name", as always
 RESTS  " | " says what holds a line up: a file (path or path:line), a link, words, or [name] for a thing on the board.
        If that thing is dropped, or the file changes, the board tells you what is shaken.
        So a thing is: only said, backed (something holds it up), settled, dropped, or shaken.
@@ -412,9 +417,9 @@ try {
             `${e.id}  ${ago(e.at).padEnd(11)} ${e.by.padEnd(8)} ${board.undone.has(e.id) ? "(undone) " : ""}${e.ops
               .map((o) =>
                 o.op === "add"
-                  ? `+${o.kind} [${o.id}]`
+                  ? `+${o.page ? "page" : o.kind} [${o.id}]`
                   : o.op === "set"
-                    ? `${o.state === undefined ? "changed" : o.state || "reopened"} [${o.id}]`
+                    ? `${o.page !== undefined ? (o.page ? "page" : "unpage") : o.state === undefined ? "changed" : o.state || "reopened"} [${o.id}]`
                     : o.op === "anew"
                       ? "laid out afresh"
                       : o.op === "undo"

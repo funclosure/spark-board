@@ -16,6 +16,7 @@ It is a mind map that lays itself out. What matters most stands highest, and the
 
 - **Drop a spark anywhere.** Claude takes it up right there, on the map: an answer, a drawing, or a small working page to try.
 - **It shows what stands now,** not the conversation. What was said on the way goes behind the thing it was about, one tap away.
+- **A branch that grows big gets a page,** a map of its own. One line stays behind and opens it.
 - **It asks you** only what you alone can say, and waits.
 - **It's yours.** Your board is a private artifact in your own Claude account. Nobody else sees it unless you share it.
 
@@ -47,6 +48,7 @@ You need a Claude plan that has artifacts. What Claude answers on the board coun
 | **+ Spark**, or `C` | drop a thought, a question or a photo |
 | tap a thing | read the rest, answer it, add to it |
 | drag a thing | give it a place of its own |
+| the name at the top left, or `P` | the pages of this board, and a new one |
 | `N` | the next new thing |
 | `R` | watch how the map came about |
 | `?` | all keys and marks |

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { leaves } from "./core.ts";
 import { MOST, pageSize } from "./map.ts";
 import { serve } from "./server.ts";
 import { load, poster, ranFile, type Ran } from "./store.ts";
@@ -71,8 +72,12 @@ export async function look(
       return path;
     }
     await page.waitForFunction(() => (window as any).ready === true, undefined, { timeout: 15000 });
+    // (the name of a page shows all of that page)
+    const whole = !o.at || (await page.evaluate(() => (window as any).board.leaf as string)) === o.at,
+      pages = leaves(load(name).board),
+      mine = pages.find((l) => l.id === (whole ? (o.at ?? "") : null));
     // (a big board gets a bigger picture)
-    if (!o.at && !o.phone && (await page.evaluate(() => (window as any).board.cam.z as number)) < 0.45) {
+    if (whole && !o.phone && (await page.evaluate(() => (window as any).board.cam.z as number)) < 0.45) {
       await page.setViewportSize({ width: 2000, height: 1250 });
       await page.evaluate(() => (window as any).refit());
       await page.waitForTimeout(80);
@@ -105,8 +110,8 @@ export async function look(
             .map((e) => e.dataset.id!),
         )
       : [];
-    const hidden = o.at ? [] : await page.evaluate(() => (window as any).board.hidden as string[]),
-      apart = o.at ? ((await page.evaluate(() => (window as any).apart)) as string[] | undefined) : undefined;
+    const hidden = !whole ? [] : await page.evaluate(() => (window as any).board.hidden as string[]),
+      apart = !whole ? ((await page.evaluate(() => (window as any).apart)) as string[] | undefined) : undefined;
     return (
       path +
       (beyond.length
@@ -119,10 +124,16 @@ export async function look(
         ? `\n(${apart.map((i) => `[${i}]`).join(" ")} ${apart.length > 1 ? "are" : "is"} far off on the map, and not in this picture)`
         : "") +
       (hidden.length
-        ? `\n(${hidden.length} of ${load(name).board.things.size} can't be read from this far, the highest of them ${hidden
+        ? `\n(${hidden.length} of ${mine!.ids.length} can't be read from this far, the highest of them ${hidden
             .slice(0, 5)
             .map((i) => `[${i}]`)
             .join(" ")}: board look <name> goes closer)`
+        : "") +
+      (whole && pages.length > 1
+        ? `\n(one page of ${pages.length}. The others: ${pages
+            .filter((l) => l !== mine)
+            .map((l) => (l.id ? `board look ${l.id}` : "board look"))
+            .join(", ")})`
         : "")
     );
   } finally {

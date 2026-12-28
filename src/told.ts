@@ -1,6 +1,6 @@
 // What an author is told after writing on a board: the same words for the command, for a Claude the page started, and for the page itself
 // when it lives in a Claude Artifact.
-import { firmness, plural, sparks, type Board, type Op, type Source } from "./core.ts";
+import { firmness, leaves, plural, sparks, type Board, type Op, type Source } from "./core.ts";
 import { flaws } from "./drawing.ts";
 import { srcShort, type Outcome } from "./lang.ts";
 import { spark } from "./read.ts";
@@ -26,6 +26,12 @@ function became(id: string, ops: Op[], before: Board, after: Board, rank: (b: Bo
     say: string[] = [];
   if (o.state !== undefined) say.push(o.state === "settled" && t.kind === "do" ? "done" : o.state || "open again");
   if (o.kind) say.push(`now ${t.kind}`);
+  if (o.page !== undefined)
+    say.push(
+      o.page
+        ? `a page of its own now, with ${plural(leaves(after).find((l) => l.id === id)!.ids.length - 1, "thing")} on it`
+        : "no page of its own any more",
+    );
   if (o.parent !== undefined) say.push(`under [${t.parent}]`);
   if (o.lift !== undefined) {
     const a = rank(before).get(id),
@@ -76,7 +82,8 @@ export function tell(
         ": " +
         made
           .slice(0, 16)
-          .map((i) => `${r.board.things.get(i)!.kind === "idea" ? "" : r.board.things.get(i)!.kind + " "}[${i}]`)
+          .map((i) => r.board.things.get(i)!)
+          .map((t) => `${t.page !== undefined ? "page " : t.kind === "idea" ? "" : t.kind + " "}[${t.id}]`)
           .join(", ") +
         (made.length > 16 ? ` … ${made.length - 16} more` : ""),
     );

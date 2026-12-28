@@ -2,10 +2,11 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asked, firmness, glance, replay, sparks, thin, waiting } from "../../src/core.ts";
+import { asked, firmness, glance, leaves, replay, sheets, sparks, thin, view, waiting } from "../../src/core.ts";
 import { find } from "../../src/lang.ts";
 import { bodySize, chart } from "../../src/map.ts";
 import { put } from "../../src/act.ts";
+import { move, sound } from "../../src/moves.ts";
 import { ground, ties } from "../../src/salience.ts";
 import { closeUp, outline, standing } from "../../src/read.ts";
 import { boardHere, changed, config, drawIn, load, markSeen, quote, readLog, seen, undo, write, writeOps } from "../../src/store.ts";
@@ -826,5 +827,136 @@ describe("a map drawn together", () => {
     expect(write(b, "move s under top", me).board.things.get("s")).toMatchObject({ parent: "top" });
     expect(load(b).board.things.get("s")!.pin).toBeUndefined();
     expect(chart(readLog(b).log, []).spots.get("s")!.x).toBeLessThan(600);
+  });
+});
+
+describe("pages", () => {
+  const me = { by: "claude", s: "s1" },
+    them = { by: "robin" },
+    GARDEN = `!! [roof] A garden on the roof
+  ! [herbs] Herbs first
+    [thyme] Thyme
+      [lean] It likes it lean
+    ask [sun] How much sun do they get? @robin
+  [seat] One good place to sit
+  [wind] The north corner is never calm
+link thyme -- seat: smells nice there`,
+    on = (b: string, leaf = "") => chart(readLog(b).log, ["robin"], undefined, leaf),
+    lie = (b: string, leaf = "") => {
+      const s = [...on(b, leaf).spots.values()].filter((q) => !q.in);
+      return s.filter((p, i) => s.some((q, j) => j > i && Math.abs(p.x - q.x) < (p.w + q.w) / 2 && Math.abs(p.y - q.y) < (p.h + q.h) / 2))
+        .length;
+    };
+  test("a branch gets a map of its own: it stands in the middle there, and one line stays where it was", () => {
+    const b = "leaf-own";
+    write(b, GARDEN, me);
+    const before = on(b);
+    const r = write(b, "page herbs", me);
+    expect(r.slips).toEqual([]);
+    expect(leaves(r.board).map((l) => [l.id, l.name, l.in, l.ids.length])).toEqual([
+      ["", "A garden on the roof", null, 3],
+      ["herbs", "Herbs first", "", 4],
+    ]);
+    expect([...on(b).spots.keys()].sort()).toEqual(["herbs", "roof", "seat", "wind"]);
+    expect(on(b).seen.things.get("herbs")).toMatchObject({ holds: 3 });
+    const page = on(b, "herbs");
+    expect([...page.spots.keys()].sort()).toEqual(["herbs", "lean", "sun", "thyme"]);
+    expect(page.centre).toBe("herbs");
+    expect([lie(b), lie(b, "herbs")]).toEqual([0, 0]);
+    // (a tie that leads to another page says where, on both sides)
+    expect(page.seen.things.get("thyme")!.away).toEqual([{ id: "seat", name: "A garden on the roof", word: "smells nice there" }]);
+    expect(on(b).seen.things.get("seat")!.away).toEqual([{ id: "thyme", name: "Herbs first", word: "smells nice there" }]);
+    // (what waits there keeps waiting, and its line stands out for it)
+    expect(asked(r.board).map((t) => t.id)).toEqual(["sun"]);
+    expect(on(b).land.get("herbs")!.why).toContain("something waits on its page");
+    // and all of it goes back as it was
+    write(b, "unpage herbs", me);
+    expect([...on(b).spots.keys()].sort()).toEqual([...before.spots.keys()].sort());
+    expect(leaves(load(b).board).length).toBe(1);
+  });
+  test("a new page is begun with a few words; what is indented under it stands on it. Without a parent it is only in the list", () => {
+    const b = "leaf-new";
+    write(b, GARDEN, me);
+    const r = write(
+      b,
+      "page [plan] Plan for spring // from March on\n  March: earth\nunder seat\npage [bench] The bench\n  It has a lid",
+      me,
+    );
+    expect(r.slips).toEqual([]);
+    expect(leaves(r.board).map((l) => [l.id, l.in, l.ids.length])).toEqual([
+      ["", null, 7],
+      ["plan", null, 2],
+      ["bench", "", 2],
+    ]);
+    expect(r.board.things.get("plan")!.more).toBe("from March on");
+    expect([on(b).spots.has("plan"), on(b).spots.has("bench")]).toEqual([false, true]);
+    // (a thought may begin with the word)
+    expect(write(b, "page numbers look wrong\nPage two is thin", me).made.length).toBe(2);
+    expect(leaves(load(b).board).length).toBe(3);
+  });
+  test("a page isn't folded away, a branch that holds one leaves it on the map, and a dropped parent doesn't grey it", () => {
+    const b = "leaf-fold";
+    write(b, GARDEN + "\npage herbs", me);
+    expect(write(b, "fold herbs into seat", me).slips[0].slip).toContain("has a page of its own");
+    write(b, "move herbs under seat\nfold roof: What stands", me);
+    expect(load(b).board.things.get("herbs")).toMatchObject({ parent: "roof" });
+    write(b, "drop roof: no roof", me);
+    expect(on(b, "herbs").land.get("thyme")!.past).toBeUndefined();
+    expect(asked(load(b).board).map((t) => t.id)).toEqual(["sun"]);
+  });
+  test("what a person begins, drops on a page, or moves there: only a thought waits for an answer", () => {
+    const b = "leaf-them";
+    write(b, GARDEN + "\npage herbs", me);
+    const go = (what: any, data: any) => {
+      const m = move(load(b).board, what, data, () => null);
+      expect(sound({ id: "x", at: 1, by: "robin", ops: m.ops })).toBe(true);
+      writeOps(b, m.ops, them);
+      return m.back.id!;
+    };
+    const kitchen = go("page", { text: "Kitchen, downstairs" });
+    expect(kitchen).toBe("kitchen-downstairs");
+    expect(go("page", { text: "Kitchen downstairs!" })).toBe("kitchen-downstairs-2");
+    expect(sparks(load(b).board, ["robin"])).toEqual([]);
+    const id = go("spark", { text: "Mint too?", at: { x: 300, y: 40 }, leaf: "herbs" });
+    expect(sheets(load(b).board).get(id)).toBe("herbs");
+    expect([on(b).spots.has(id), on(b, "herbs").spots.get(id)]).toEqual([false, expect.objectContaining({ x: 300, y: 40 })]);
+    expect(sparks(load(b).board, ["robin"]).map((s) => s.id)).toEqual([id]);
+    expect(() => go("page", { id: "roof", page: true })).toThrow("middle of the first page");
+    // (given up, its things stand on the map it left, and where they were put by hand there says nothing here)
+    write(b, "unpage herbs", me);
+    expect(sheets(load(b).board).get(id)).toBe("");
+    expect(load(b).board.things.get(id)!.pin).toBeUndefined();
+  });
+  test("a page with something on it isn't taken back from under it", () => {
+    const b = "leaf-undo";
+    write(b, GARDEN, me);
+    write(b, "page [plan] Plan for spring", me);
+    writeOps(b, move(load(b).board, "spark", { text: "In March", leaf: "plan" }, () => null).ops, them);
+    expect(() => undo(b, me)).toThrow("later work stands on that");
+  });
+  test("one map as ever, as long as there is one page; and in words, each page has a part of its own", () => {
+    const b = "leaf-words";
+    write(b, GARDEN, me);
+    const one = load(b).board;
+    expect(view(one, "")).toBe(one);
+    expect(outline(one).text).not.toContain("PAGE");
+    write(b, "page herbs", me);
+    const { log, board } = load(b),
+      t = outline(board).text;
+    expect(t).toContain("  [herbs] Herbs first (has a page of its own: 3 things)\n");
+    expect(t).toContain("\n\nPAGE\n[herbs] Herbs first\n  [thyme] Thyme");
+    // (named also when there are no words to spare)
+    expect(outline(board, { max: 8 }).text).toContain("PAGE");
+    expect(standing(b, board, log, { people: ["robin"], since: null, mine: () => false })).toContain("PAGES, each a map of its own");
+    expect(closeUp(board, "lean")).toContain("on the page [herbs] Herbs first");
+  });
+  test("each page is drawn together by itself, and dealing one out leaves the others as they are", () => {
+    const b = "leaf-near";
+    write(b, GARDEN + "\npage herbs", me);
+    writeOps(b, [{ op: "add", id: "far", kind: "idea", text: "Far off", parent: null, on: "herbs", pin: { x: 5000, y: 10 } }], them);
+    const first = JSON.stringify([...on(b).spots]);
+    expect(drawIn(b, me)).toBe(true);
+    expect(on(b, "herbs").spots.get("far")!.x).toBeLessThan(1500);
+    expect(JSON.stringify([...on(b).spots])).toBe(first);
   });
 });

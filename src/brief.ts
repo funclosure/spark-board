@@ -38,6 +38,7 @@ How lines work ("write")
 - A first word can give a line a shape: ask (or end with ?), so (a conclusion), for / against, fact, do (a next step), note. Without one it's a thought. A line that starts with ! stands out more.
 - These change what is there, one to a line: settle name: why · edit name: new words // the rest · say name: words · fold name: what stands now (all that hangs from it goes behind it) · fold one, two into name: what stands now · done name · reopen name · raise name · lower name · move name under other
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
+- A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
 - Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code.
 
@@ -62,6 +63,7 @@ How
 - Everything else goes behind: remarks and replies, what was asked and answered, how it was done, steps that are finished, tries that a later one replaced, reasons for what nobody doubts any more. A whole branch that is finished becomes one line.
 - Put what belongs together under one line. A thought left on empty ground that was a question or a remark goes behind what came of it.
 - A drawing or a picture that still shows how things stand stays on the map, on the line it shows.
+- A branch that has a page of its own keeps it: tidy what is on that page, and don't fold it into another.
 - Leave out nothing that is open, and say nothing is decided that isn't. A question put to a person stays as it is. What the person decided keeps its meaning exactly; what only Claude concluded must not read as if they had agreed.
 - Bring in no thoughts of your own, and no line about the tidying itself.
 - Aim for a third of what is there, and for no more than what one screen holds: about 25 things for a whole board. Few of them high.

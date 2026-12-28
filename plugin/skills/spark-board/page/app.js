@@ -12,6 +12,8 @@ function apply(b, op, e) {
       return false;
     if (op.parent !== null && !b.things.has(op.parent))
       return false;
+    if (op.on && !b.things.has(op.on) && !b.aka.has(op.on))
+      return false;
     b.aka.delete(op.id);
     b.things.set(op.id, {
       id: op.id,
@@ -27,6 +29,8 @@ function apply(b, op, e) {
       lift: op.lift ?? 0,
       ...op.to && { to: op.to, putAt: b.n },
       ...op.pin && { pin: op.pin },
+      ...op.page && { page: b.n },
+      ...op.on !== undefined && { on: op.on },
       by: e.by,
       at: e.at,
       born: b.n,
@@ -132,8 +136,21 @@ function apply(b, op, e) {
     next.stateBy = e.by;
     next.stateAt = e.at;
   }
+  if (op.page !== undefined && op.page !== (t.page !== undefined)) {
+    for (const x of onIt(b, op.id))
+      if (x.pin)
+        b.things.set(x.id, { ...x, pin: undefined });
+    if (op.page)
+      next.page = b.n;
+    else
+      delete next.page;
+  }
   b.things.set(op.id, next);
   return true;
+}
+function onIt(b, id) {
+  const at = sheets(b, id);
+  return [...b.things.values()].filter((t) => t.id !== id && (at.get(t.id) === id || t.page !== undefined && lineOn(b, t, at) === id));
 }
 function leave(b, id, into) {
   const name = new RegExp(`\\[${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]`, "gi"), to = (s) => s.replace(name, `[${into}]`);
@@ -297,6 +314,75 @@ function childrenOf(b) {
   }
   return (id) => m.get(id) ?? [];
 }
+function sheets(b, as = "") {
+  const out = new Map;
+  const of = (id) => {
+    const had = out.get(id);
+    if (had !== undefined)
+      return had;
+    out.set(id, "");
+    const t = b.things.get(id), up = t.parent ?? t.on, to = up && (b.things.has(up) ? up : b.aka.get(up)), at = t.page !== undefined || id === as ? id : to && b.things.has(to) ? of(to) : "";
+    out.set(id, at);
+    return at;
+  };
+  for (const id of b.things.keys())
+    of(id);
+  return out;
+}
+function lineOn(b, t, at = sheets(b)) {
+  const up = t.parent ?? t.on;
+  if (up === null && t.parent === null && t.on === null)
+    return null;
+  const to = up && (b.things.has(up) ? up : b.aka.get(up));
+  return to && at.get(to) || "";
+}
+function leaves(b) {
+  const at = sheets(b), ids = new Map([["", []]]);
+  for (const t of b.things.values())
+    if (t.page !== undefined)
+      ids.set(t.id, []);
+  for (const [id, leaf] of at)
+    ids.get(leaf).push(id);
+  const kids = childrenOf(b), count = (t) => 1 + (t.page !== undefined ? 0 : kids(t.id).reduce((n, k) => n + count(k), 0)), loose = ids.get("").map((i) => b.things.get(i)).filter((t) => !t.parent && !t.pin).map((t) => ({ t, n: count(t) })), most = Math.max(0, ...loose.map((x) => x.n)), middle = loose.find((x) => x.n * 2 >= most)?.t;
+  return [...ids].map(([id, l]) => ({
+    id,
+    name: id ? glance(b.things.get(id)).head : middle ? glance(middle).head : "First page",
+    in: id ? lineOn(b, b.things.get(id), at) : null,
+    middle: id || middle?.id,
+    ids: l,
+    n: id ? b.things.get(id).page : -1
+  })).sort((x, y) => x.n - y.n).map(({ n, ...l }) => l);
+}
+function view(b, leaf) {
+  if (!leaf && ![...b.things.values()].some((t) => t.page !== undefined))
+    return b;
+  const at = sheets(b, leaf), many = new Map, things = new Map, then = !!leaf && b.things.get(leaf)?.page === undefined;
+  for (const l of at.values())
+    many.set(l, (many.get(l) ?? 0) + 1);
+  for (const t of b.things.values())
+    if (t.id === leaf)
+      things.set(t.id, { ...t, parent: null, pin: undefined });
+    else if (t.page !== undefined) {
+      if (lineOn(b, t, at) === leaf)
+        things.set(t.id, { ...t, body: undefined, holds: many.get(t.id) - 1, ...then && { pin: undefined } });
+    } else if (at.get(t.id) === leaf)
+      things.set(t.id, then && t.pin ? { ...t, pin: undefined } : t);
+  const off = b.links.filter((l) => things.has(l.from) !== things.has(l.to));
+  if (off.length) {
+    const name = new Map(leaves(b).map((l) => [l.id, l.name]));
+    for (const l of off) {
+      const [here, there] = things.has(l.from) ? [l.from, l.to] : [l.to, l.from], t = things.get(here);
+      if (t.holds !== undefined || b.things.get(there).state === "dropped")
+        continue;
+      things.set(here, { ...t, away: [...t.away ?? [], { id: there, name: name.get(at.get(there)) ?? "", word: l.word }] });
+    }
+  }
+  return { ...b, things, links: b.links.filter((l) => things.has(l.from) && things.has(l.to)) };
+}
+function trunk(b, id, leaf) {
+  const p = path(b, id), i = p.findIndex((x, n) => x === leaf || b.things.get(x).page !== undefined && (n > 0 || leaf === undefined));
+  return i < 0 ? p : p.slice(0, i + 1);
+}
 function firmness(b) {
   const kids = childrenOf(b), out = new Map, busy = new Set;
   const of = (id) => {
@@ -347,7 +433,7 @@ var saidOf = (b, id) => {
 function sparks(b, people) {
   const kids = childrenOf(b), last = (id) => Math.max(-1, ...kids(id).map((k) => Math.max(people.includes(k.by) ? -1 : k.born, last(k.id))));
   return [...b.things.values()].flatMap((t) => [
-    ...people.includes(t.by) && !t.state && heard(t, people) < t.born && last(t.id) < t.born && !kids(t.id).some((k) => people.includes(k.by) && !k.state) ? [{ id: t.id, t }] : [],
+    ...people.includes(t.by) && !t.state && t.on !== null && heard(t, people) < t.born && last(t.id) < t.born && !kids(t.id).some((k) => people.includes(k.by) && !k.state) ? [{ id: t.id, t }] : [],
     ...unheard(t, people).map((said) => ({ id: said.id, t, said }))
   ]);
 }
@@ -358,12 +444,12 @@ function spoke(t) {
 }
 function asked(b, sure = firmness(b)) {
   const kids = childrenOf(b), said = (id, by) => kids(id).some((k) => k.by === by || said(k.id, by));
-  return [...b.things.values()].filter((t) => t.to && !t.state && sure.get(t.id).sure !== "settled" && !spoke(t) && !path(b, t.id).some((i) => b.things.get(i).state === "dropped") && !said(t.id, t.to));
+  return [...b.things.values()].filter((t) => t.to && !t.state && sure.get(t.id).sure !== "settled" && !spoke(t) && !trunk(b, t.id).some((i) => b.things.get(i).state === "dropped") && !said(t.id, t.to));
 }
-function past(b, sure = firmness(b)) {
+function past(b, sure = firmness(b), leaf) {
   const out = new Set;
   for (const t of b.things.values())
-    if (path(b, t.id).some((i, n) => {
+    if (trunk(b, t.id, leaf).some((i, n) => {
       const x = b.things.get(i), s = sure.get(i).sure;
       return s === "dropped" || n > 0 && x.kind === "ask" && s === "settled";
     }) && !(sure.get(t.id).sure === "settled" && t.kind !== "ask"))
@@ -450,8 +536,8 @@ function ties(b) {
   }
   return out;
 }
-function ground(b, people = []) {
-  const kids = childrenOf(b), wait = new Set(waiting(b, people).map((t) => t.id)), sure = firmness(b), yours = new Set(asked(b, sure).map((t) => t.id)), old = past(b, sure), deg = new Map, out = new Map;
+function ground(b, people = [], leaf) {
+  const at = sheets(b, leaf), shown = leaf === undefined ? b : view(b, leaf), kids = childrenOf(b), wait = new Set(waiting(b, people).map((t) => t.id)), sure = firmness(b), yours = new Set(asked(b, sure).map((t) => t.id)), old = past(b, sure, leaf), calls = new Set([...yours].map((id) => at.get(id))), deg = new Map, out = new Map;
   for (const t of ties(b)) {
     deg.set(t.a, (deg.get(t.a) ?? 0) + 1);
     deg.set(t.z, (deg.get(t.z) ?? 0) + 1);
@@ -465,8 +551,8 @@ function ground(b, people = []) {
       h *= 0.55;
     }
   }
-  for (const t of b.things.values()) {
-    const why = [], d = path(b, t.id).length - 1, k = kids(t.id).filter((x) => x.state !== "dropped").length, n = deg.get(t.id) ?? 0;
+  for (const { id, holds } of shown.things.values()) {
+    const t = b.things.get(id), why = [], p = trunk(b, t.id, leaf), d = p.length - 1, k = kids(t.id).filter((x) => x.state !== "dropped").length, n = deg.get(t.id) ?? 0;
     let w = (DEPTH[d] ?? 0) + (KIND[t.kind] ?? 0) + t.lift * 0.8 + Math.min(0.9, k * 0.16) + Math.min(1, n * 0.2);
     if (t.lift > 0)
       why.push("raised");
@@ -487,12 +573,15 @@ function ground(b, people = []) {
     if (yours.has(t.id)) {
       w += 1;
       why.push("for " + t.to);
+    } else if (holds !== undefined && calls.has(t.id)) {
+      w += 0.6;
+      why.push("something waits on its page");
     }
     if (old.has(t.id) || t.kind === "ask" && sure.get(t.id).sure === "settled" || t.kind === "do" && t.state === "settled") {
       w -= 0.6;
       why.push("decided");
     }
-    const gone = path(b, t.id).some((i) => b.things.get(i).state === "dropped");
+    const gone = p.some((i) => b.things.get(i).state === "dropped");
     if (gone)
       w = Math.min(w * 0.2, 0.3);
     const heat = gone ? 0 : warm.get(t.id) ?? 0;
@@ -502,19 +591,24 @@ function ground(b, people = []) {
       weight: w,
       heat,
       up: Math.max(0, w) + heat * 0.7,
-      tier: STEP.filter((s) => w >= s).length,
+      tier: Math.max(holds !== undefined && !gone ? 1 : 0, STEP.filter((s) => w >= s).length),
       why,
       ...yours.has(t.id) && { put: true },
       ...(gone || old.has(t.id)) && { past: gone ? 2 : 1 }
     });
   }
-  const high = [...out].sort((x, y) => y[1].weight - x[1].weight);
-  for (const [tier, most] of [
-    [4, 2],
-    [3, 3 + Math.floor(out.size / 25)]
-  ])
-    for (const [, g] of high.filter(([, g]) => g.tier === tier).slice(most))
-      g.tier--;
+  const pages = new Map;
+  for (const x of [...out].sort((x, y) => y[1].weight - x[1].weight)) {
+    const l = leaf ?? at.get(x[0]);
+    pages.get(l)?.push(x) ?? pages.set(l, [x]);
+  }
+  for (const high of pages.values())
+    for (const [tier, most] of [
+      [4, 2],
+      [3, 3 + Math.floor(high.length / 25)]
+    ])
+      for (const [, g] of high.filter(([, g]) => g.tier === tier).slice(most))
+        g.tier--;
   return out;
 }
 
@@ -608,8 +702,8 @@ var BROAD = /[mwMW@%—]/;
 var SIGN = /[\u2190-\u21ff\u2300-\u27bf\u2b00-\u2bff]/;
 var PICTURE = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 var JOINED = /[\u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]/u;
-var AS = { code: "", gap: "", edge: "", mark: "", talk: "" };
-var OWN = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35 };
+var AS = { code: "", gap: "", edge: "", mark: "", talk: "", leaf: "" };
+var OWN = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35, [AS.leaf]: 0.6 };
 var letter = (c) => OWN[c] ?? (wide(c) === 2 ? 1 : JOINED.test(c) ? 0 : SIGN.test(c) ? 1 : PICTURE.test(c) ? 1.1 : NARROW.test(c) ? 0.27 : SLIM.test(c) ? 0.375 : BROAD.test(c) ? 0.84 : /[A-Z]/.test(c) ? 0.67 : /\d/.test(c) ? 0.62 : 0.555);
 var ems = (s) => {
   let k = 0;
@@ -671,12 +765,19 @@ function wrap(s, max, even = false) {
 var HEFT = [1.05, 1.025, 1.025, 1.045, 1.05];
 var sizes = new WeakMap;
 function sizeOf(b, t, tier, past = 0) {
-  const said = spoken(b, glance(t).head) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), as = t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said;
+  const said = spoken(b, glance(t).head) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.holds !== undefined ? AS.leaf + AS.code.repeat(String(t.holds).length) : t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), as = t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said;
+  if (t.away && past !== 2)
+    return withAway(sizeOf(b, { ...t, away: undefined }, tier, past), t.away);
   let l = sizes.get(t);
   if (l?.as !== as)
     sizes.set(t, l = { as, l: [] });
   return l.l[tier * 3 + past] ??= reckon(b, t, said, tier, past);
 }
+var withAway = (s, l) => ({
+  w: Math.max(s.w, Math.ceil(ems(awayName(l)) * 12 * 1.04) + 20 + PAD.x * 2),
+  h: s.h + 19
+});
+var awayName = (l) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
 function reckon(b, t, said, tier, past) {
   const k = TYPE[tier], glyph = GLYPHED.has(t.kind) ? 18 : 0, em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1), l = wrap(said, k.wide / em, true), full = past < 2 && t.body ? bodySize(t.body, b) : undefined, k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1, body = full && { w: full.w * k0, h: full.h * k0 };
   return {
@@ -729,7 +830,9 @@ var AIR = { first: 28, col: 44, row: 30, half: 17 };
 
 class Atlas {
   people;
+  leaf;
   board = empty();
+  seen = this.board;
   spots = new Map;
   land = new Map;
   column = new Map;
@@ -738,18 +841,19 @@ class Atlas {
   tried = new Map;
   had = new Map;
   centre = "";
-  constructor(people = []) {
+  constructor(people = [], leaf = "") {
     this.people = people;
+    this.leaf = leaf;
   }
   step(e, undone) {
     if (!undone.has(e.id))
       for (const op of e.ops) {
         apply(this.board, op, e);
-        if (op.op === "anew") {
+        if (op.op === "anew" && (op.on ?? this.leaf) === this.leaf) {
           for (const m of [this.slot, this.column, this.tried, this.had])
             m.clear();
           for (const id of [...this.at.keys()])
-            if (id !== this.centre && !this.board.things.get(id)?.pin)
+            if (id !== this.centre && !this.seen.things.get(id)?.pin)
               this.at.delete(id);
         }
       }
@@ -757,8 +861,8 @@ class Atlas {
     this.lay();
   }
   lay() {
-    const b = this.board, kids = childrenOf(b), size = new Map;
-    this.land = ground(b, this.people);
+    const whole = this.board, b = this.seen = view(whole, this.leaf), kids = childrenOf(b), size = new Map;
+    this.land = ground(whole, this.people, this.leaf);
     const small = new Set, rows = new Map, holder = (id) => {
       let p = b.things.get(id).parent;
       while (p && small.has(p))
@@ -767,7 +871,7 @@ class Atlas {
     };
     for (const t of b.things.values()) {
       const g = this.land.get(t.id);
-      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2))
+      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined)
         small.add(t.id);
     }
     for (const t of b.things.values())
@@ -791,7 +895,7 @@ class Atlas {
     for (const t of b.things.values()) {
       if (small.has(t.id))
         continue;
-      const g = this.land.get(t.id), { w, h } = sizeOf(b, t, g.tier, g.past), n = rows.get(t.id)?.length ?? 0, per = Math.max(10, Math.floor((w - PAD.x * 2) / DOT)), row = n && Math.ceil(n / per) * DOT + 3;
+      const g = this.land.get(t.id), { w, h } = sizeOf(whole, t, g.tier, g.past), n = rows.get(t.id)?.length ?? 0, per = Math.max(10, Math.floor((w - PAD.x * 2) / DOT)), row = n && Math.ceil(n / per) * DOT + 3;
       size.set(t.id, {
         id: t.id,
         x: 0,
@@ -1108,19 +1212,22 @@ function seek(near, l, from, air) {
   return best;
 }
 function closer(log, people) {
+  return leaves(replay(log)).flatMap((l) => closerOn(log, people, l.id));
+}
+function closerOn(log, people, leaf) {
   const at = new Map, wide = (a) => {
     const l = [...a.spots.values()];
     return Math.max(...l.map((q) => q.x + q.w / 2)) - Math.min(...l.map((q) => q.x - q.w / 2)) + 1.6 * (Math.max(...l.map((q) => q.y + q.h / 2)) - Math.min(...l.map((q) => q.y - q.h / 2)));
   }, ops = (to) => [
-    { op: "anew" },
+    { op: "anew", on: leaf },
     ...[...to].map(([id, pin]) => ({ op: "set", id, pin }))
-  ], draw = (to) => chart([...log, { id: "closer", at: 0, by: "", ops: ops(to) }], people);
-  const was = chart(log, people);
+  ], draw = (to) => chart([...log, { id: "closer", at: 0, by: "", ops: ops(to) }], people, undefined, leaf);
+  const was = chart(log, people, undefined, leaf);
   if (was.spots.size < 2)
     return [];
   let a = draw(at), least = wide(a);
   for (let round = 0;round < 4; round++) {
-    const { things } = a.board, isle = (id) => {
+    const { things } = a.seen, isle = (id) => {
       const t = things.get(id);
       return t.pin || !t.parent ? id : isle(t.parent);
     }, group = (id) => {
@@ -1156,8 +1263,8 @@ function closer(log, people) {
   }
   return least < wide(was) * 0.9 ? ops(at) : [];
 }
-function chart(log, people, upTo = log.length) {
-  const undone = undoneIn(log.slice(0, upTo)), a = new Atlas(people);
+function chart(log, people, upTo = log.length, leaf = "") {
+  const undone = undoneIn(log.slice(0, upTo)), a = new Atlas(people, leaf);
   for (const e of log.slice(0, upTo))
     a.step(e, undone);
   return a;
@@ -1361,7 +1468,7 @@ function shows(b, name, t, k = 1, whole = false) {
   const light = places.home.poster(t.id, stamp(y), false), dark = places.home.poster(t.id, stamp(y), true);
   return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
 }
-var onIt = (who) => `<small class="on" role="img" title="${esc(named(who))} is on it" aria-label="${esc(named(who))} is on it"><i></i><i></i><i></i></small>`;
+var onIt2 = (who) => `<small class="on" role="img" title="${esc(named(who))} is on it" aria-label="${esc(named(who))} is on it"><i></i><i></i><i></i></small>`;
 function thread(b, name, t, all, busy) {
   const l = [
     ...t.talk.map((s) => ({ ...s, was: false })),
@@ -1369,17 +1476,25 @@ function thread(b, name, t, all, busy) {
   ].sort((x, y) => x.at - y.at), few = all || l.length < 7 ? l : l.slice(-5);
   if (!l.length && !busy)
     return "";
-  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
+  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt2(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
 }
 function nodes(v) {
-  const b = v.atlas.board, sure = firmness(b), wait = new Set(waiting(b, v.people).map((t) => t.id)), yours = new Set(asked(b, sure).filter((t) => t.to === v.people[0]).map((t) => t.id)), gone = (t) => v.atlas.land.get(t.id)?.past === 2;
-  return [...b.things.values()].filter((t) => v.atlas.spots.has(t.id)).map((t) => {
+  const b = v.atlas.board, sure = firmness(b), wait = new Set(waiting(b, v.people).map((t) => t.id)), yours = new Set(asked(b, sure).filter((t) => t.to === v.people[0]).map((t) => t.id)), gone = (t) => v.atlas.land.get(t.id)?.past === 2, news = (t) => t.n >= v.newFrom && !v.people.includes(t.nBy), busy = (t) => v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean), inside = new Map([...v.atlas.seen.things.values()].some((t) => t.holds !== undefined) ? leaves(b).map((l) => [l.id, l.ids.map((i) => b.things.get(i))]) : []);
+  return [...v.atlas.seen.things.values()].filter((t) => v.atlas.spots.has(t.id)).map((t) => {
     const f = sure.get(t.id), g = glance(t);
-    const isNew = t.n >= v.newFrom && !v.people.includes(t.nBy), on = v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean);
+    if (t.holds !== undefined) {
+      const l = inside.get(t.id), mine = l.filter((x) => yours.has(x.id)).length, on = l.map(busy).find(Boolean), says = [plural(t.holds, "thing"), ...mine ? [`${mine} for you`] : []].join(", ");
+      return {
+        id: t.id,
+        cls: `n t${v.atlas.spots.get(t.id).tier} k-idea s-${f.sure} leaf${l.some(news) ? " new" : ""}${mine ? " calls" : ""}${on ? " busy" : ""}`,
+        html: `<div class="in" title="Opens its own page: ${says}">${v.names ? `<span class="name">${esc(t.id)} · a page</span>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head).replace(/<\/?a\b[^>]*>/g, "")}${on ? onIt2(on) : `<small class="many">${t.holds}</small>`}</span></div></div>`
+      };
+    }
+    const isNew = news(t), on = busy(t);
     return {
       id: t.id,
       cls: `n t${v.atlas.spots.get(t.id).tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}`,
-      html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`
+      html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt2(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(glance(b.things.get(t.away[0].id)).head)}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`
     };
   });
 }
@@ -1388,6 +1503,7 @@ function nodes(v) {
 var KEYS = [
   ["Drop a spark", "C"],
   ["Find, or go to another board", "/"],
+  ["The pages", "P"],
   ["The next new thing", "N"],
   ["See everything", "0"],
   ["Closer, further", "+ −"],
@@ -1410,6 +1526,7 @@ var MARKS = [
   [sign("k-so", "→"), "What follows from it"],
   [`<span class="w"><small>3</small></span>`, "How much was said about it"],
   [`<span class="w"><small class="on"><i></i><i></i><i></i></small></span>`, "Claude is on it"],
+  [`<b class="sheet"></b>`, "A page of its own: tap to open"],
   [`<b class="row1"><i></i><i></i><i></i></b>`, "Small thoughts: tap to open"]
 ];
 var help = () => `<section class="by-key"><h2>Keys</h2>${KEYS.map(([what, k]) => `<p>${what}<span>${k.split(" ").map((x) => `<kbd>${x}</kbd>`).join("")}</span></p>`).join("")}</section>` + `<section><h2>Marks</h2>${MARKS.map(([m, what]) => `<p><em aria-hidden="true">${m}</em>${what}</p>`).join("")}<p class="sum">Blue wants your eye, green is decided.</p></section>`;
@@ -1431,7 +1548,9 @@ var VERBS = [
   "lower",
   "say",
   "fold",
-  "unfold"
+  "unfold",
+  "page",
+  "unpage"
 ];
 var isKind = (v) => KINDS.includes(v);
 var STOP = new Set("about after again also because been before being both cannot could does doing done down each else even every first from have here into just know like made make many more most much must need never only other over same should some something still such than that their them then there these they thing things this those through under until what when where which while will with without would your yours board question idea really very between instead".split(" "));
@@ -1765,6 +1884,44 @@ function compile(b, text, who, hooks, under) {
       last = null;
       continue;
     }
+    if (verb === "page" || verb === "unpage") {
+      const bare = rest.replace(/^\[([^\]\s]+)\]$/, "$1").toLowerCase(), lines = [...b.things.values()], by = b.things.has(bare) ? bare : lines.find((t) => t.text.toLowerCase() === rest.toLowerCase())?.id, f = by ? { id: by } : verb === "unpage" || /^[a-z]/.test(rest) ? find(b, rest) : { slip: "" };
+      last = null;
+      if ("id" in f) {
+        row.id = last = f.id;
+        if (b.things.get(f.id).page !== undefined !== (verb === "page"))
+          act({ op: "set", id: f.id, page: verb === "page" }, f.id);
+        else if (verb === "unpage")
+          slip(i, `[${f.id}] has no page of its own`);
+        continue;
+      }
+      if (verb === "unpage") {
+        slip(i, f.slip);
+        continue;
+      }
+      const name = rest.match(/^\[([^\]\s]{1,32})\]\s+/), [text, more] = halves(rest.slice(name?.[0].length ?? 0).trim()), id = name?.[1].toLowerCase() ?? nameFor(b, text), parent = stack.at(-2)?.id ?? ctx;
+      if (!text)
+        slip(i, "page name, for a branch that is to have a map of its own; or page and a few words, for a new one");
+      else if (b.things.has(id))
+        slip(i, `[${id}] is already on the board; page ${id} gives it a map of its own`);
+      else {
+        row.id = id;
+        if (wide(text) > GLANCE + 8)
+          out.long.push(id);
+        act({
+          op: "add",
+          id,
+          kind: "idea",
+          text,
+          ...more && { more },
+          parent,
+          page: true,
+          ...!parent && { on: null },
+          ...m[2] && { lift: m[2].length }
+        }, id);
+      }
+      continue;
+    }
     if (verb === "unfold") {
       const ref = rest.replace(/^\[|\]$/g, "").toLowerCase(), f = find(b, rest);
       if ("slip" in f) {
@@ -1792,6 +1949,11 @@ function compile(b, text, who, hooks, under) {
         continue;
       }
       if (pair) {
+        const paged = all.find((x) => b.things.get(x).page !== undefined);
+        if (paged) {
+          slip(i, `[${paged}] has a page of its own, so it stays. unpage ${paged} first, if it is to go`);
+          continue;
+        }
         const open = stillAsked(b, all, hooks.people), said = notRead(b, all, hooks);
         if (open.length || said) {
           slip(i, said || stays(open));
@@ -1805,7 +1967,7 @@ function compile(b, text, who, hooks, under) {
           if (pin && !b.things.get(into).pin)
             act({ op: "set", id: into, pin }, into);
         }
-      const sure = firmness(b), wait = new Set(sparks(b, hooks.people ?? []).map((s) => s.t.id)), live = (t) => wait.has(t.id) || !t.state && (t.kind === "do" || t.kind === "ask" && sure.get(t.id).sure !== "settled"), sift = (id, top) => {
+      const sure = firmness(b), wait = new Set(sparks(b, hooks.people ?? []).map((s) => s.t.id)), live = (t) => t.page !== undefined || wait.has(t.id) || !t.state && (t.kind === "do" || t.kind === "ask" && sure.get(t.id).sure !== "settled"), sift = (id, top) => {
         const t = b.things.get(id);
         if (t.state === "dropped")
           return;
@@ -1961,6 +2123,10 @@ function reads(b, verb, rest, capital, inside) {
       return false;
     return is(l[1]) && is(l[3]) || !capital && !!l[2] && (is(l[1]) || is(l[3]) || few(l[1]) && few(l[3]));
   }
+  if (verb === "page")
+    return !capital && (/^\[[^\]\s]+\]/.test(rest) || b.things.has(rest.toLowerCase()) || !inside && /^[^\sa-z]/.test(rest));
+  if (verb === "unpage")
+    return true;
   if (verb === "say")
     return !capital && is(rest.split(/:\s/)[0]) && /:\s+\S/.test(rest);
   if (verb === "fold" && !capital && /\sinto\s/.test(rest.split(/:\s/)[0]))
@@ -2076,12 +2242,12 @@ var bodyText = (t) => {
 };
 var srcShort = (s) => s.t === "file" ? s.path.split("/").at(-1) + (s.line ? ":" + s.line : "") : srcText(s);
 function lineOf(t, o = {}) {
-  const mark = o.sure === "shaken" ? ` (SHAKEN: [${o.because}] no longer holds)` : t.state ? ` (${t.kind === "do" && t.state === "settled" ? "done" : t.state}${t.why ? ": " + t.why : ""})` : "";
+  const mark = o.sure === "shaken" ? ` (SHAKEN: [${o.because}] no longer holds)` : t.state ? ` (${t.kind === "do" && t.state === "settled" ? "done" : t.state}${t.why ? ": " + t.why : ""})` : "", leaf = t.page === undefined ? "" : o.leaf !== undefined ? ` (has a page of its own: ${o.leaf})` : "";
   const on = [
     ...t.rests.length ? [t.rests.map((r) => `[${r}]`).join(" ")] : [],
     ...t.src.map((s) => o.far ? srcText(s, o.home) : srcShort(s))
   ].filter(() => !o.brief).map((x) => " | " + x).join("");
-  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? o.brief ? " //…" : " // " + t.more : ""}${bodyText(t)}${on}${mark}`;
+  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? o.brief ? " //…" : " // " + t.more : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
 function bodyLines(y, code = true) {
   if (y.t === "table")
@@ -2104,18 +2270,27 @@ function bodyLines(y, code = true) {
 var tieLine = (l) => `link ${l.a} ${l.way ? "->" : "--"} ${l.z}${l.word ? ": " + l.word : ""}`;
 function outline(b, o = {}) {
   const kids = childrenOf(b), sure = firmness(b), max = o.max ?? Infinity, cache = new Map, land = ground(b, o.people ?? []);
-  const line = (t) => {
-    let s = cache.get(t.id);
+  const at = sheets(b), pages = leaves(b);
+  const line = (t, door = false) => {
+    let s = cache.get(t.id + (door ? " door" : ""));
     if (s === undefined) {
-      const f = sure.get(t.id);
-      cache.set(t.id, s = lineOf(t, { home: o.home, sure: f.sure, because: f.because, far: o.far, brief: max !== Infinity }));
+      const f = sure.get(t.id), n = door ? pages.find((l) => l.id === t.id).ids.length - 1 : 0;
+      s = lineOf(t, {
+        home: o.home,
+        sure: f.sure,
+        because: f.because,
+        far: o.far,
+        brief: max !== Infinity,
+        ...door && { leaf: plural(n, "thing") }
+      });
+      cache.set(t.id + (door ? " door" : ""), s);
     }
     return s;
   };
   const under = (id) => kids(id).flatMap((t) => [t, ...under(t.id)]);
   const all = o.at ? [b.things.get(o.at), ...under(o.at)] : under(null), top = o.at ? b.things.get(o.at).parent : null;
   const up = (id) => {
-    const p = path(b, id), i = top ? p.indexOf(top) : -1;
+    const p = trunk(b, id), i = top ? p.indexOf(top) : -1;
     return i < 0 ? p : p.slice(0, i);
   };
   let keep = new Set(all.map((t) => t.id));
@@ -2142,24 +2317,38 @@ function outline(b, o = {}) {
   };
   const show = (t, d) => {
     const pad = "  ".repeat(d);
+    if (d && t.page !== undefined)
+      return void out.push(pad + line(t, true));
     out.push(pad + line(t));
     if (o.bodies && t.body)
       out.push(...bodyLines(t.body, o.code).map((l) => pad + "  " + l));
     const left = [];
     for (const k of kids(t.id))
-      keep.has(k.id) ? show(k, d + 1) : left.push(k, ...under(k.id));
+      keep.has(k.id) || k.page !== undefined && !o.only ? show(k, d + 1) : left.push(k, ...under(k.id).filter((x) => at.get(x.id) === at.get(k.id)));
     if (left.length && !o.only) {
       out.push(pad + "  " + rest(left));
       hidden += left.length;
     }
   };
-  const roots = o.at ? [b.things.get(o.at)] : max === Infinity ? kids(null) : [...kids(null)].sort((x, y) => land.get(y.id).up - land.get(x.id).up);
-  const left = [];
-  for (const t of roots)
-    keep.has(t.id) ? show(t, 0) : left.push(t, ...under(t.id));
-  if (left.length && !o.only) {
-    out.push(rest(left));
-    hidden += left.length;
+  const high = (l) => max === Infinity ? l : [...l].sort((x, y) => land.get(y.id).up - land.get(x.id).up), inside = new Set(all.map((t) => t.id)), loose = kids(null).filter((t) => t.page === undefined);
+  for (const { id } of o.at ? [{ id: "" }, ...pages.filter((l) => l.id !== o.at && inside.has(l.id))] : pages) {
+    const roots = o.at && !id ? [b.things.get(o.at), ...b.things.get(o.at).page === undefined ? [] : loose.filter((t) => at.get(t.id) === o.at)] : [...id ? [b.things.get(id)] : [], ...high(loose.filter((t) => at.get(t.id) === id))], left = [];
+    if (id) {
+      if (![...keep].some((i) => at.get(i) === id)) {
+        if (o.only)
+          continue;
+        out.push("", `PAGE ${line(b.things.get(id), true)}`);
+        hidden += pages.find((l) => l.id === id).ids.length;
+        continue;
+      }
+      out.push("", "PAGE");
+    }
+    for (const t of roots)
+      keep.has(t.id) || t.id === id ? show(t, 0) : left.push(t, ...under(t.id).filter((x) => at.get(x.id) === id));
+    if (left.length && !o.only) {
+      out.push(rest(left));
+      hidden += left.length;
+    }
   }
   const said = ties(b).filter((l) => !l.rests && keep.has(l.a) && keep.has(l.z) && b.links.some((x) => x.from === l.a && x.to === l.z || x.from === l.z && x.to === l.a));
   out.push(...said.map(tieLine));
@@ -2168,7 +2357,9 @@ function outline(b, o = {}) {
 }
 function closeUp(b, id, home, people = [], quote = () => "", code = false) {
   const t = b.things.get(id), sure = firmness(b), out = [], g = ground(b, people).get(id);
-  const above = path(b, id).slice(1).reverse();
+  const above = path(b, id).slice(1).reverse(), leaf = sheets(b).get(id);
+  if (leaf && leaf !== id)
+    out.push(`on the page [${leaf}] ${b.things.get(leaf).text}`);
   if (above.length)
     out.push("in " + above.map((i) => `[${i}] ${b.things.get(i).text}`).join(" › "));
   out.push(outline(b, { at: id, bodies: true, home, people, code }).text);
@@ -2205,7 +2396,11 @@ function thread2(t, o = {}) {
   const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)] : [];
 }
-var spark = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} [${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}`;
+var spark = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} [${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}${onPage(b, t)}`;
+var onPage = (b, t) => {
+  const leaf = sheets(b).get(t.id);
+  return leaf && leaf !== t.id && leaf !== t.parent ? `, on the page [${leaf}] ${b.things.get(leaf).text}` : "";
+};
 
 // src/brief.ts
 var DRAW = `How drawings work (the svg fence)
@@ -2240,6 +2435,7 @@ How lines work ("write")
 - A first word can give a line a shape: ask (or end with ?), so (a conclusion), for / against, fact, do (a next step), note. Without one it's a thought. A line that starts with ! stands out more.
 - These change what is there, one to a line: settle name: why · edit name: new words // the rest · say name: words · fold name: what stands now (all that hangs from it goes behind it) · fold one, two into name: what stands now · done name · reopen name · raise name · lower name · move name under other
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
+- A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
 - Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code.
 
@@ -2262,6 +2458,7 @@ How
 - Everything else goes behind: remarks and replies, what was asked and answered, how it was done, steps that are finished, tries that a later one replaced, reasons for what nobody doubts any more. A whole branch that is finished becomes one line.
 - Put what belongs together under one line. A thought left on empty ground that was a question or a remark goes behind what came of it.
 - A drawing or a picture that still shows how things stand stays on the map, on the line it shows.
+- A branch that has a page of its own keeps it: tidy what is on that page, and don't fold it into another.
 - Leave out nothing that is open, and say nothing is decided that isn't. A question put to a person stays as it is. What the person decided keeps its meaning exactly; what only Claude concluded must not read as if they had agreed.
 - Bring in no thoughts of your own, and no line about the tidying itself.
 - Aim for a third of what is there, and for no more than what one screen holds: about 25 things for a whole board. Few of them high.
@@ -2321,10 +2518,10 @@ var one = (board, v) => {
   const i = str(v, 80);
   return !i ? null : board.things.has(i) ? i : board.aka.get(i) ?? null;
 };
-var MOVES = ["spark", "state", "lift", "link", "move", "unfold"];
+var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page"];
 function move(board, what, b, picture) {
   if (what === "spark") {
-    const body = b?.picture ? picture(b.picture) : null, text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at);
+    const body = b?.picture ? picture(b.picture) : null, text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
     if (!text)
       throw new No(typeof b?.text === "string" && b.text.trim() ? `That's too long: ${b.text.length.toLocaleString("en")} letters, and a thought can hold 8,000.` : "a spark needs words");
     if (b?.picture && !body)
@@ -2335,7 +2532,18 @@ function move(board, what, b, picture) {
     if (on)
       return { ops: [{ op: "say", id: on, name: id, text, ...body && { body } }], back: { id: on, said: id } };
     return {
-      ops: [{ op: "add", id, kind: /[?？]$/.test(text) ? "ask" : "idea", text, parent: null, ...body && { body }, ...pin && { pin } }],
+      ops: [
+        {
+          op: "add",
+          id,
+          kind: /[?？]$/.test(text) ? "ask" : "idea",
+          text,
+          parent: null,
+          ...body && { body },
+          ...pin && { pin },
+          ...leaf && { on: leaf }
+        }
+      ],
       back: { id }
     };
   }
@@ -2346,7 +2554,23 @@ function move(board, what, b, picture) {
       throw new No("which two things?");
     return ok({ op: "link", from, to, word: str(b?.word, 80) ?? "" });
   }
+  if (what === "page" && b?.text !== undefined) {
+    const text = str(b.text, 200), base = (text?.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 3).join("-").slice(0, 28) || "page";
+    if (!text)
+      throw new No("a page needs a name");
+    let id = base;
+    for (let k = 2;board.things.has(id) || board.aka.has(id); k++)
+      id = `${base}-${k}`;
+    return { ops: [{ op: "add", id, kind: "idea", text, parent: null, page: true, on: null }], back: { id } };
+  }
   const id = one(board, b?.id);
+  if (what === "page") {
+    if (!id || typeof b?.page !== "boolean")
+      throw new No("which one?");
+    if (b.page && leaves(board)[0].middle === id)
+      throw new No("That is the middle of the first page. Begin a new page for what else there is");
+    return ok({ op: "set", id, page: b.page });
+  }
   if (what === "state") {
     if (!id || !["", "settled", "dropped"].includes(b?.state))
       throw new No("which thing, and what about it?");
@@ -2392,7 +2616,7 @@ var may = (v, f) => v === undefined || f(v);
 var pin = (v) => !!v && num2(v.x) && num2(v.y);
 var source = (s) => s?.t === "url" ? text(s.url) && /^https?:\/\//.test(s.url) : s?.t === "said" ? text(s.text) : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num2);
 var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
-var words2 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lift, num2) && may(o.to, text) && may(o.why, text);
+var words2 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lift, num2) && may(o.to, text) && may(o.why, text) && may(o.page, (v) => typeof v === "boolean") && may(o.on, (v) => v === null || text(v));
 var kind = (v) => KINDS.includes(v);
 var SOUND = {
   add: (o) => text(o.id) && kind(o.kind) && text(o.text) && (o.parent === null || text(o.parent)) && may(o.pin, pin) && words2(o),
@@ -2403,7 +2627,7 @@ var SOUND = {
   say: (o) => text(o.id) && text(o.name) && text(o.text) && words2(o),
   fold: (o) => text(o.id) && text(o.into),
   unfold: (o) => text(o.id) && may(o.name, text),
-  anew: () => true,
+  anew: (o) => may(o.on, text),
   undo: (o) => text(o.entry)
 };
 var sound = (e) => !!e && text(e.id) && num2(e.at) && text(e.by) && may(e.s, text) && list(e.ops, (o) => !!o && Object.hasOwn(SOUND, o.op) && SOUND[o.op](o));
@@ -2415,6 +2639,8 @@ function became(id, ops, before, after, rank) {
     say.push(o.state === "settled" && t.kind === "do" ? "done" : o.state || "open again");
   if (o.kind)
     say.push(`now ${t.kind}`);
+  if (o.page !== undefined)
+    say.push(o.page ? `a page of its own now, with ${plural(leaves(after).find((l) => l.id === id).ids.length - 1, "thing")} on it` : "no page of its own any more");
   if (o.parent !== undefined)
     say.push(`under [${t.parent}]`);
   if (o.lift !== undefined) {
@@ -2451,7 +2677,7 @@ function tell(name, r, by, { people, quote, on }) {
   const was = firmness(r.before), now = firmness(r.board), parts = [], out = [];
   const made = r.made.filter((i) => r.board.things.has(i)), touched = r.touched.filter((i) => r.board.things.has(i));
   if (made.length)
-    parts.push(`+${made.length}` + ": " + made.slice(0, 16).map((i) => `${r.board.things.get(i).kind === "idea" ? "" : r.board.things.get(i).kind + " "}[${i}]`).join(", ") + (made.length > 16 ? ` … ${made.length - 16} more` : ""));
+    parts.push(`+${made.length}` + ": " + made.slice(0, 16).map((i) => r.board.things.get(i)).map((t) => `${t.page !== undefined ? "page " : t.kind === "idea" ? "" : t.kind + " "}[${t.id}]`).join(", ") + (made.length > 16 ? ` … ${made.length - 16} more` : ""));
   if (touched.length) {
     const memo = new Map, rank = (b) => {
       let m = memo.get(b);
@@ -2533,12 +2759,12 @@ var TOOLS = [
   },
   {
     name: "look",
-    description: "A picture of the board, or of one thing with what grew from it.",
+    description: "A picture of the board, or of one thing with what grew from it; of a page, by its name.",
     inputSchema: { type: "object", properties: { name: S("a thing's name; leave out for the whole board") } }
   },
   {
     name: "write",
-    description: "Change the board, or put lines on it: one thought per line, indented under what it grew from; or edit, settle, say, fold, done, raise, lower, move, link, one to a line.",
+    description: "Change the board, or put lines on it: one thought per line, indented under what it grew from; or edit, settle, say, fold, done, raise, lower, move, link, page, one to a line.",
     inputSchema: { type: "object", properties: { lines: S("the lines"), near: S("the thing they grow from") }, required: ["lines"] }
   },
   {
@@ -2793,14 +3019,15 @@ var listed = (s) => s.docs.flatMap((d) => {
   const a = d.data();
   return typeof a?.name === "string" && NAME.test(a.name) && key(a.name) === d.id ? [{ name: a.name, at: +a.at || 0, n: +a.n || 0, yours: +a.yours || 0 }] : [];
 });
-var inHash = () => {
+var part = (n) => {
+  const h = location.hash.slice(1), i = h.indexOf("/");
   try {
-    const h = decodeURIComponent(location.hash.slice(1));
-    return NAME.test(h) ? h : "";
+    return decodeURIComponent(n ? i < 0 ? "" : h.slice(i + 1) : i < 0 ? h : h.slice(0, i));
   } catch {
     return "";
   }
 };
+var inHash = () => NAME.test(part(0)) ? part(0) : "";
 if (db)
   all = listed(await within(db.collection("boards").get(), 8000) ?? { docs: [] });
 var newest = [...all].sort((a, b) => b.at - a.at)[0]?.name;
@@ -3200,12 +3427,17 @@ var home = {
         await db?.collection("data/users/" + id).doc(key(name)).set({ at });
     }).catch(() => {});
   },
-  eyes(id) {
-    const t = id ? board().things.get(id) : null;
-    rooms.then((r) => r?.presence({ board: name, selected: t ? { name: t.id, says: plain(t.text) } : null })).catch(() => {});
+  eyes(id, leaf) {
+    const say = (id) => {
+      const t = id ? board().things.get(id) : null;
+      return t ? { name: t.id, says: plain(t.text) } : null;
+    };
+    rooms.then((r) => r?.presence({ board: name, page: say(leaf), selected: say(id) })).catch(() => {});
   },
   boards: async () => all,
   go,
+  leaf: () => inHash() === name ? part(1) : "",
+  at: (leaf) => "#" + encodeURIComponent(name) + (leaf ? "/" + encodeURIComponent(leaf) : ""),
   live(h, l) {
     hear = h;
     lost = l;
@@ -3271,7 +3503,7 @@ async function open() {
   db.collection("boards").onSnapshot((s) => all = listed(s), () => {});
 }
 function begin() {
-  home.eyes?.(null);
+  home.eyes?.(null, home.leaf());
   db.collection(`${here}/on`).onSnapshot((s) => {
     ons.clear();
     for (const d of s.docs) {
@@ -3757,7 +3989,8 @@ document.title = name2 + " · Board";
 $("#name").textContent = name2;
 var log2 = [];
 var people2 = [];
-var atlas = new Atlas;
+var leaf = home.leaf();
+var atlas = new Atlas([], leaf);
 var board2 = atlas.board;
 var newFrom = Infinity;
 var sel = null;
@@ -3766,6 +3999,7 @@ var follow = true;
 var first = true;
 var ears2 = "";
 var on = new Map;
+var here2 = (id) => atlas.seen.things.get(id);
 var els = new Map;
 var narrow = () => innerWidth <= 640;
 var held = null;
@@ -3823,16 +4057,16 @@ var LEAST = [10.5, 11, 12, 14, 20];
 var flying = 0;
 var seenZ = 0;
 var order = [];
-var view = { x: 0, y: 0, z: 1 };
+var view2 = { x: 0, y: 0, z: 1 };
 function place(fly = false, now = false) {
   cancelAnimationFrame(flying);
-  const was = { ...view }, t0 = performance.now();
+  const was = { ...view2 }, t0 = performance.now();
   if (fly && !still && !matchMedia("(prefers-reduced-motion:reduce)").matches) {
     const go = (t) => {
       const k = Math.min(1, Math.max(0, (t - t0) / 520)), e = 1 - (1 - k) ** 3.4, z = was.z * (cam.z / was.z) ** e, m = Math.abs(cam.z - was.z) < 0.0001 ? e : (z - was.z) / (cam.z - was.z);
-      view.z = z;
-      view.x = was.x + (cam.x - was.x) * m;
-      view.y = was.y + (cam.y - was.y) * m;
+      view2.z = z;
+      view2.x = was.x + (cam.x - was.x) * m;
+      view2.y = was.y + (cam.y - was.y) * m;
       carry2();
       if (k < 1)
         flying = requestAnimationFrame(go);
@@ -3841,7 +4075,7 @@ function place(fly = false, now = false) {
     };
     flying = requestAnimationFrame(go);
   } else {
-    Object.assign(view, cam);
+    Object.assign(view2, cam);
     flying = 0;
     carry2();
   }
@@ -3860,7 +4094,7 @@ function place(fly = false, now = false) {
     thin2();
 }
 var carry2 = () => {
-  world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`;
+  world.style.transform = `translate(${view2.x}px,${view2.y}px) scale(${view2.z})`;
   dots();
 };
 var resting = 0;
@@ -3911,14 +4145,14 @@ function thin2() {
   });
   let figs = 0;
   words0 = [];
-  const has = (id) => !!board2.things.get(id).body && atlas.land.get(id)?.past !== 2;
+  const has = (id) => !!here2(id).body && atlas.land.get(id)?.past !== 2;
   for (const { id, s, h } of order)
     if (has(id) && els.has(id))
       kept.push([s.x, s.y + h / 2, s.w / 2, (s.h - h) / 2]);
   words0.push(...kept);
   figs = kept.length;
   for (const { id, s, h } of order) {
-    const e = els.get(id), t = board2.things.get(id);
+    const e = els.get(id), t = here2(id);
     if (!e)
       continue;
     if (s.in) {
@@ -4056,7 +4290,7 @@ function zoomAt(x, y, k) {
 var bounds = (z = 1) => {
   let x = Infinity, y = Infinity, X = -Infinity, Y = -Infinity;
   for (const [id, s] of atlas.spots) {
-    const k = board2.things.get(id)?.body || s.tier === 0 && !still ? 0 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))) - 1, g = s.w * k, v = (s.h - (s.row ?? 0)) * k / 2;
+    const k = here2(id)?.body || s.tier === 0 && !still ? 0 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))) - 1, g = s.w * k, v = (s.h - (s.row ?? 0)) * k / 2;
     x = Math.min(x, s.x - s.w / 2 - (s.dir < 0 ? g : 0));
     y = Math.min(y, s.y - s.h / 2 - v);
     X = Math.max(X, s.x + s.w / 2 + (s.dir > 0 ? g : 0));
@@ -4130,7 +4364,7 @@ function render(changed = new Set) {
     }
   }
   const all = [...atlas.spots].map(([id, s]) => {
-    const t = board2.things.get(id), q = s.row ? { ...s, y: s.y - s.row / 2, h: s.h - s.row } : s, z = t.body ? sizeOf(board2, t, s.tier, 2) : q;
+    const t = here2(id), q = s.row ? { ...s, y: s.y - s.row / 2, h: s.h - s.row } : s, z = t.body ? sizeOf(board2, t, s.tier, 2) : q;
     return { id, s: q, w: z.w, h: z.h };
   }).sort((a, b) => atlas.land.get(b.id).up - atlas.land.get(a.id).up);
   const by = new Map(all.map((o) => [o.id, o])), set = new Set;
@@ -4206,7 +4440,7 @@ var spotOf = (id) => {
 function measure() {
   const got = [];
   for (const [id, e] of els) {
-    if (e.snug || board2.things.get(id)?.body)
+    if (e.snug || here2(id)?.body)
       continue;
     const el = e.el.firstElementChild, w = el?.offsetWidth, o = w && el.getBoundingClientRect();
     if (!o)
@@ -4297,9 +4531,9 @@ function limb(p, k, P, K) {
     const x = inner - d * 13;
     return `M${f(x)},${f(foot)}${hook(x, foot)}`;
   }
-  const over = d * (inner - p.x) < p.w / 2 - 24, first = gap < 60, x = first ? inner + d * Math.min(26, k.w / 2) : inner - d * 15;
+  const over = d * (inner - p.x) < p.w / 2 - 24, first = gap < 60, x = first ? inner + d * Math.min(26, k.w / 2) : inner - d * 15, dots = sy < 0 && K.h < k.h ? k.row ?? 0 : 0;
   if (over)
-    return first ? `M${f(x)},${f(P.y + sy * P.h / 2)}L${f(x)},${f(K.y - sy * K.h / 2)}` : `M${f(x)},${f(foot)}${hook(x, foot)}`;
+    return first ? `M${f(x)},${f(P.y + sy * P.h / 2)}L${f(x)},${f(K.y - sy * K.h / 2 + dots)}` : `M${f(x)},${f(foot)}${hook(x, foot)}`;
   const r = Math.min(70, Math.abs(x - outer), Math.abs((first ? head : k.y) - p.y));
   return `M${f(from)},${f(p.y)}L${f(x - d * r)},${f(p.y)}Q${f(x)},${f(p.y)} ${f(x)},${f(p.y + sy * r)}` + (first ? `L${f(x)},${f(head)}` : hook(x, p.y + sy * r));
 }
@@ -4383,14 +4617,14 @@ function dots() {
   });
 }
 function paint() {
-  const z = view.z, clear = [];
+  const z = view2.z, clear = [];
   for (const [x, y, w, h, size = 0] of words0) {
-    const X = x * z + view.x, Y = y * z + view.y, a = w * z, b = h * z, rx = size < 0 ? 10 : size ? 12 + size * z * 1.1 : 24, ry = size < 0 ? 10 : size ? 10 + size * z * 0.8 : 24;
+    const X = x * z + view2.x, Y = y * z + view2.y, a = w * z, b = h * z, rx = size < 0 ? 10 : size ? 12 + size * z * 1.1 : 24, ry = size < 0 ? 10 : size ? 10 + size * z * 0.8 : 24;
     if (X + a > -60 && X - a < innerWidth + 60 && Y + b > -60 && Y - b < innerHeight + 60)
       clear.push({ x: X - a, y: Y - b, w: a * 2, h: b * 2, rx, ry });
   }
   const t0 = performance.now();
-  ground2.draw(view, clear, still || calm.matches ? 0 : t0 / 2600, finger);
+  ground2.draw(view2, clear, still || calm.matches ? 0 : t0 / 2600, finger);
   drawn1 = performance.now();
   cost += (drawn1 - t0 - cost) * 0.2;
 }
@@ -4519,9 +4753,9 @@ function comeTo(at) {
   const r = at.getBoundingClientRect(), w = parseFloat(at.style.getPropertyValue("--w")), h = parseFloat(at.style.getPropertyValue("--h")), f = free(), [px, py] = narrow() ? [16, 64] : [48, 48], z = Math.min(1, (f.w - px * 2) / w, (f.h - py * 2) / h);
   if (z < 0.6)
     return "no";
-  if (view.z >= Math.min(0.8, z) - 0.01 && r.x >= 0 && r.y >= 0 && r.x + w * view.z <= f.w && r.y + h * view.z <= f.h)
+  if (view2.z >= Math.min(0.8, z) - 0.01 && r.x >= 0 && r.y >= 0 && r.x + w * view2.z <= f.w && r.y + h * view2.z <= f.h)
     return "here";
-  const x = (r.x - view.x) / view.z, y = (r.y - view.y) / view.z, to = Math.min(z, Math.max(view.z, 0.8)), keep = (at, long, room, pad) => Math.min(Math.max(at, pad), Math.max(pad, room - pad - long));
+  const x = (r.x - view2.x) / view2.z, y = (r.y - view2.y) / view2.z, to = Math.min(z, Math.max(view2.z, 0.8)), keep = (at, long, room, pad) => Math.min(Math.max(at, pad), Math.max(pad, room - pad - long));
   cam.x = keep(r.x, w * to, f.w, px) - x * to;
   cam.y = keep(r.y, h * to, f.h, py) - y * to;
   cam.z = to;
@@ -4566,7 +4800,7 @@ var pending = new Set;
 var big = $("#big");
 function openBig(id, back = false, from) {
   if (!back)
-    history.pushState({ big: id }, "");
+    history.pushState({ leaf, big: id }, "");
   if (imageOf(id))
     return look(id, 0, from);
   big.querySelector("b").textContent = board2.things.get(id)?.text ?? "";
@@ -4585,9 +4819,11 @@ function closeBig() {
   else
     shutBig();
 }
-history.replaceState(null, "");
+history.replaceState({ leaf }, "");
 addEventListener("popstate", () => {
   const id = history.state?.big;
+  if (!first)
+    turnTo(history.state?.leaf ?? home.leaf(), { quiet: true });
   if (id && board2.things.has(id.split("#")[0]))
     openBig(id, true);
   else if (!big.hidden || shown.on)
@@ -4599,7 +4835,7 @@ var shown = viewer($("#shown"), {
     const l = pictured(), id = l[l.indexOf(history.state?.big) + by];
     if (!id)
       return;
-    history.replaceState({ big: id }, "");
+    history.replaceState({ leaf, big: id }, "");
     goTo(id, { select: !narrow() });
     look(id, by);
   },
@@ -4647,6 +4883,185 @@ document.addEventListener("focusout", (e) => {
     });
 });
 big.querySelector("button").onclick = closeBig;
+var maps = new Map;
+var cams = new Map;
+var shape = () => JSON.stringify(bounds());
+var pages = [];
+function mapOf(id) {
+  const had = maps.get(id);
+  if (!had) {
+    const a = chart(log2, people2, undefined, id);
+    maps.set(id, { a, n: log2.length });
+    return a;
+  }
+  if (had.n < log2.length) {
+    const none = undoneIn(log2);
+    for (const e of log2.slice(had.n))
+      had.a.step(e, none);
+    had.n = log2.length;
+  }
+  return had.a;
+}
+var pageWith = (id) => sheets(board2).get(board2.things.has(id) ? id : board2.aka.get(id) ?? "") ?? "";
+var pageName = (id) => (pages.length ? pages : leaves(board2)).find((p) => p.id === id)?.name ?? "";
+function turnTo(id, o = {}) {
+  if (id && board2.things.get(id)?.page === undefined)
+    id = pageWith(id);
+  if (id === leaf)
+    return;
+  cams.set(leaf, { ...cam, of: shape() });
+  pick(null);
+  say("", 0);
+  letGo(false);
+  leaf = id;
+  if (!o.quiet)
+    history.pushState({ leaf }, "", home.at(leaf));
+  atlas = upTo === null ? mapOf(leaf) : chart(log2, people2, upTo, leaf);
+  board2 = atlas.board;
+  for (const e of els.values())
+    e.el.remove();
+  els.clear();
+  hills = new Map;
+  hand.hidden = true;
+  own2 = null;
+  follow = true;
+  render();
+  count();
+  const was = cams.get(leaf);
+  if (was?.of === shape()) {
+    follow = false;
+    Object.assign(cam, { x: was.x, y: was.y, z: was.z });
+    place(false, true);
+  } else
+    open2();
+  if (!still && !calm.matches)
+    things.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: "ease-out" });
+  home.eyes?.(null, leaf);
+}
+function settleOn() {
+  const now = leaf && board2.things.get(leaf)?.page === undefined ? pageWith(leaf) : leaf;
+  if (now === leaf && atlas.leaf === leaf)
+    return;
+  leaf = now;
+  history.replaceState({ ...history.state, leaf }, "", home.at(leaf));
+  atlas = mapOf(leaf);
+  board2 = atlas.board;
+  if (first)
+    return;
+  for (const e of els.values())
+    e.el.remove();
+  els.clear();
+  cams.clear();
+  requestAnimationFrame(() => open2());
+}
+var arriving = "";
+function arrive() {
+  if (!arriving || board2.things.get(arriving)?.page === undefined || upTo !== null)
+    return;
+  const to = arriving, from = leaf;
+  arriving = "";
+  turnTo(to);
+  cams.delete(from);
+}
+var pageBar = $("#pages");
+var leafButton = $("#leaf");
+var backButton = $("#back");
+var leafList = $("#leaves");
+var leafNew = leafList.querySelector("input");
+function tellPages() {
+  pages = leaves(board2);
+  const p = pages.find((x) => x.id === leaf), l = calling();
+  pageBar.hidden = !board2.things.size || still;
+  leafButton.firstElementChild.textContent = p?.name ?? "";
+  pageBar.classList.toggle("one", pages.length < 2);
+  leafButton.classList.toggle("else", [...l].some(([id, c]) => id !== leaf && (c.yours > 0 || c.fresh > 0)));
+  backButton.hidden = !leaf;
+  if (leaf)
+    backButton.title = `Back to “${pageName(p?.in ?? "")}”`;
+  backButton.setAttribute("aria-label", backButton.title);
+  if (!leafList.hidden)
+    fillPages();
+}
+function calling() {
+  const out = new Map(pages.map((p) => [p.id, { yours: 0, fresh: 0 }]));
+  if (pages.length < 2 || upTo !== null)
+    return out;
+  const at = sheets(board2);
+  for (const t of forMe())
+    out.get(at.get(t.id)).yours++;
+  for (const t of fresh())
+    out.get(at.get(t.id)).fresh++;
+  return out;
+}
+function fillPages() {
+  const l = calling(), rows = [], add = (p, deep) => {
+    if (rows.some((r) => r.p === p))
+      return;
+    rows.push({ p, deep });
+    for (const k of pages)
+      if (k.id && k.in === p.id && p.id)
+        add(k, deep + 1);
+  };
+  for (const p of pages)
+    if (!p.id || !p.in)
+      add(p, 0);
+  for (const p of pages)
+    add(p, 0);
+  leafList.firstElementChild.innerHTML = rows.map(({ p, deep }) => {
+    const c = l.get(p.id), side = c.yours ? `<span class="mine">${c.yours} for you</span>` : c.fresh ? `<span class="mine">${c.fresh} new</span>` : `<span>${p.ids.length - 1}</span>`;
+    return `<button role="option" aria-selected="${p.id === leaf}" data-leaf="${esc(p.id)}" style="--deep:${Math.min(deep, 3)}"${p.id && board2.things.get(p.id).state === "dropped" ? ` class="past"` : ""}><span dir="auto">${esc(p.name)}</span>${side}</button>`;
+  }).join("");
+  leafList.querySelector("form").hidden = upTo !== null;
+}
+function listPages(show, keys = true) {
+  if (show && pageBar.hidden)
+    return;
+  leafList.hidden = !show;
+  leafButton.setAttribute("aria-expanded", String(show));
+  if (!show)
+    return stage.focus({ preventScroll: true });
+  leafNew.value = "";
+  fillPages();
+  if (keys)
+    leafList.querySelector('[aria-selected="true"]')?.focus();
+}
+leafButton.onclick = () => listPages(!!leafList.hidden, !matchMedia("(pointer:coarse)").matches);
+backButton.onclick = () => turnTo(pages.find((p) => p.id === leaf)?.in ?? "");
+leafList.addEventListener("click", (e) => {
+  const to = e.target.closest("[data-leaf]");
+  if (!to)
+    return;
+  listPages(false);
+  turnTo(to.dataset.leaf);
+});
+leafList.addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.isComposing || e.keyCode === 229)
+    return;
+  if (e.key === "Escape")
+    return listPages(false);
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp")
+    return;
+  e.preventDefault();
+  const l = [...leafList.querySelectorAll("[data-leaf], input")];
+  l[(l.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1) + l.length) % l.length]?.focus();
+});
+leafList.querySelector("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = leafNew.value.trim();
+  if (!text)
+    return leafNew.focus();
+  const err = await post("page", { text });
+  if (err)
+    return say(err);
+  listPages(false);
+  arriving = answered.id ?? "";
+  arrive();
+};
+addEventListener("pointerdown", (e) => {
+  if (!leafList.hidden && !leafList.contains(e.target) && !leafButton.contains(e.target))
+    listPages(false);
+}, true);
 function mark2() {
   for (const e of things.querySelectorAll(".sel"))
     e.classList.remove("sel");
@@ -4656,6 +5071,12 @@ function mark2() {
   wire();
 }
 function goTo(id, o = {}) {
+  const to = pageWith(id);
+  if (to !== leaf) {
+    turnTo(to);
+    if (to === id)
+      return;
+  }
   if (o.select !== false)
     pick(id);
   if (boxOf(id))
@@ -4686,7 +5107,7 @@ function pick(id) {
   sel = id && board2.things.has(id) ? id : null;
   if (using !== sel)
     using = null;
-  home.eyes?.(sel);
+  home.eyes?.(sel, leaf);
   mark2();
   stir();
   detail();
@@ -4762,7 +5183,10 @@ function detail(err = "") {
     late = true;
     return;
   }
-  const holds = [...board2.things.values()].filter((x) => x.rests.includes(t.id)), go = (x) => `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a></dd>`, page = t.body?.t === "html", tied = ties(board2).filter((l) => !l.rests && (l.a === t.id || l.z === t.id)).map((l) => ({ x: board2.things.get(l.a === t.id ? l.z : l.a), word: l.word }));
+  const holds = [...board2.things.values()].filter((x) => x.rests.includes(t.id)), at = sheets(board2), go = (x) => {
+    const on = at.get(x.id);
+    return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
+  }, page = t.body?.t === "html", tied = ties(board2).filter((l) => !l.rests && (l.a === t.id || l.z === t.id)).map((l) => ({ x: board2.things.get(l.a === t.id ? l.z : l.a), word: l.word }));
   const large = page || (t.body?.t === "image" || t.body?.t === "svg") && atlas.land.get(t.id)?.past !== 2, act = (does, name, what) => `<button role="menuitem" ${does}><b>${name}</b>${what}</button>`;
   const busy = on.get(t.id) ?? t.talk.map((s) => on.get(s.id)).find(Boolean), mineToSay = asked(board2).some((x) => x.id === t.id && x.to === people2[0]), kind = {
     ask: "Question",
@@ -4782,7 +5206,7 @@ function detail(err = "") {
     about2.scrollTop = about2.scrollHeight;
   lastSaid = said;
   lastBusy = !!busy;
-  same(foot, act(`data-act="up"`, "Raise", "stands out more") + act(`data-act="down"`, "Lower", "stands out less") + act(`data-act="link"`, "Link", "tie it to something else") + (below(t.id) > 4 && !on.has("~tidy") ? act(`data-act="tidy"`, "Tidy", "to what stands now") : "") + "<hr>" + (t.state ? act(`data-do=""`, "Reopen", "it isn't decided after all") : (t.kind === "do" ? act(`data-do="settled"`, "Done", "it has been done") : act(`data-do="settled"`, "Settle", "this is decided")) + act(`data-do="dropped"`, "Drop", "this isn't it")));
+  same(foot, act(`data-act="up"`, "Raise", "stands out more") + act(`data-act="down"`, "Lower", "stands out less") + act(`data-act="link"`, "Link", "tie it to something else") + (below(t.id) > 4 && !on.has("~tidy") ? act(`data-act="tidy"`, "Tidy", "to what stands now") : "") + (t.page !== undefined ? act(`data-act="unpage"`, "Rejoin", "back on the map it left") : t.id === pages[0]?.middle ? "" : act(`data-act="page"`, "Page", "a map of its own")) + "<hr>" + (t.state ? act(`data-do=""`, "Reopen", "it isn't decided after all") : (t.kind === "do" ? act(`data-do="settled"`, "Done", "it has been done") : act(`data-do="settled"`, "Settle", "this is decided")) + act(`data-do="dropped"`, "Drop", "this isn't it")));
   if (other || upTo !== null)
     acts(false);
   panel.querySelector(".acts").hidden = field.parentElement.hidden = upTo !== null;
@@ -5058,6 +5482,20 @@ panel.addEventListener("click", async (e) => {
       const err = await post("unfold", { id: sel });
       if (err)
         detail(err);
+    } else if (more === "page") {
+      const id = sel, name = glance(board2.things.get(id)).head;
+      arriving = id;
+      const err = await post("page", { id, page: true });
+      if (err) {
+        arriving = "";
+        return detail(err);
+      }
+      arrive();
+      say(`“${cut(name, 34)}” has a page of its own. Its line stays where it was`);
+    } else if (more === "unpage") {
+      const err = await post("page", { id: sel, page: false });
+      if (err)
+        detail(err);
     } else if (more === "link") {
       linking = sel;
       body2.classList.add("linking");
@@ -5096,7 +5534,7 @@ var mine2 = () => {
   if (flying) {
     cancelAnimationFrame(flying);
     flying = 0;
-    Object.assign(cam, view);
+    Object.assign(cam, view2);
     seenZ = 0;
   }
 };
@@ -5192,7 +5630,7 @@ stage.addEventListener("pointerdown", (e) => {
   if (upTo !== null || linking || e.target.closest("a,.page.live:not(.peek)"))
     return;
   const touch = e.pointerType === "touch", at = { x: e.clientX, y: e.clientY };
-  if (id && !body2.classList.contains("far")) {
+  if (id && id !== leaf && !body2.classList.contains("far")) {
     if (touch)
       holdT = window.setTimeout(() => {
         if (moved < 6 && down.size === 1) {
@@ -5299,6 +5737,8 @@ stage.addEventListener("click", async (e) => {
     return goTo(go.dataset.go);
   if (el.closest("a[href]"))
     return;
+  if (id && here2(id)?.holds !== undefined)
+    return turnTo(id);
   if (body2.classList.contains("far") && id)
     return goTo(id);
   const fig = el.closest("[data-fig]");
@@ -5318,7 +5758,11 @@ var peekT = 0;
 stage.addEventListener("pointerover", (e) => {
   if (e.pointerType !== "mouse")
     return;
-  const at = thingAt(e), row = at && atlas.spots.get(at)?.in || (e.target.id === "fan" ? fan.of : "");
+  const at = thingAt(e);
+  pointedAt(at && atlas.spots.get(at)?.in || (e.target.id === "fan" ? fan.of : ""), e.target.closest("[data-fig]")?.dataset.fig ?? null);
+});
+stage.addEventListener("pointerleave", (e) => e.pointerType === "mouse" && pointedAt("", null));
+function pointedAt(row, id) {
   clearTimeout(peekT);
   if (row !== peek)
     peekT = window.setTimeout(() => {
@@ -5328,7 +5772,6 @@ stage.addEventListener("pointerover", (e) => {
       thin2();
       wire();
     }, row ? 120 : 320);
-  const id = e.target.closest("[data-fig]")?.dataset.fig ?? null;
   clearTimeout(overT);
   if (id !== over2)
     overT = window.setTimeout(() => {
@@ -5337,7 +5780,7 @@ stage.addEventListener("pointerover", (e) => {
       over2 = id;
       stir();
     }, id ? 140 : 260);
-});
+}
 stage.addEventListener("dblclick", (e) => {
   if (!thingAt(e) && upTo === null)
     openSpark({ x: e.clientX, y: e.clientY });
@@ -5367,7 +5810,7 @@ async function putSpark() {
   words3.value = "";
   keep2("", "");
   attach("", rest);
-  const err = await sendWith(pic, { text, ...at && { at } });
+  const err = await sendWith(pic, { text, ...at && { at }, ...leaf && { leaf } });
   if (err) {
     giveBack("", text, pic, err);
     sparkAt = at;
@@ -5528,6 +5971,9 @@ window.addEventListener("keydown", (e) => {
     step(arrow[0], arrow[1]);
   } else if (k === "Escape") {
     linking ? endLink() : upTo !== null ? endReplay() : pick(null);
+  } else if (k === "Enter" && sel && here2(sel)?.holds !== undefined && (e.target === stage || e.target === body2)) {
+    e.preventDefault();
+    turnTo(sel);
   } else if (k === "Enter" && sel && (e.target === stage || e.target === body2)) {
     e.preventDefault();
     panel.querySelector("textarea")?.focus();
@@ -5552,6 +5998,9 @@ window.addEventListener("keydown", (e) => {
   } else if (k === "c") {
     e.preventDefault();
     openSpark(null);
+  } else if (k === "p") {
+    e.preventDefault();
+    listPages(true);
   } else if (k === "n")
     nextNew();
   else if (k === "r")
@@ -5588,7 +6037,7 @@ function lastTidy() {
   const none = undoneIn(log2), e = log2.findLast((e) => e.s?.startsWith("tidy-") && !none.has(e.id));
   return e ? {
     s: e.s,
-    from: chart(log2.slice(0, log2.findIndex((x) => x.s === e.s)), people2).board.things.size
+    from: replay(log2, log2.findIndex((x) => x.s === e.s)).things.size
   } : null;
 }
 var tidying = false;
@@ -5616,7 +6065,13 @@ function tidied() {
 }
 var newAt = 0;
 var yourAt = 0;
-var forMe = () => asked(board2).filter((t) => t.to === people2[0] && elOf(t.id));
+var byPage = (l) => {
+  if (pages.length < 2)
+    return l;
+  const at = sheets(board2), n = (t) => at.get(t.id) === leaf ? -1 : pages.findIndex((p) => p.id === at.get(t.id));
+  return [...l].sort((a, b) => n(a) - n(b));
+};
+var forMe = () => byPage(asked(board2).filter((t) => t.to === people2[0]));
 function nextYours() {
   const f = forMe();
   if (!f.length)
@@ -5624,7 +6079,7 @@ function nextYours() {
   mine2();
   goTo(f[yourAt++ % f.length].id);
 }
-var fresh = () => [...board2.things.values()].filter((t) => t.n >= newFrom && !people2.includes(t.nBy) && elOf(t.id));
+var fresh = () => byPage([...board2.things.values()].filter((t) => t.n >= newFrom && !people2.includes(t.nBy)));
 function nextNew() {
   const f = fresh();
   if (!f.length)
@@ -5644,6 +6099,7 @@ function nextNew() {
   }
 }
 function count() {
+  tellPages();
   const n = fresh().length, b = $("#fresh");
   b.hidden = !n || upTo !== null;
   b.textContent = `${n} new`;
@@ -5664,10 +6120,11 @@ function at(n) {
   slider.value = String(upTo);
   const e = log2[upTo - 1];
   clock.textContent = `${e.by}, ${new Date(e.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
-  atlas = chart(log2, people2, upTo);
+  atlas = chart(log2, people2, upTo, leaf);
   board2 = atlas.board;
   body2.classList.add("scrub");
   render();
+  tellPages();
   const last = [...board2.things.values()].filter((t) => t.n === upTo - 1).at(-1);
   if (last)
     handAt(last.id, e.by);
@@ -5690,8 +6147,9 @@ function endReplay() {
   time.hidden = true;
   hand.hidden = true;
   body2.classList.remove("scrub");
-  atlas = chart(log2, people2);
+  atlas = mapOf(leaf);
   board2 = atlas.board;
+  settleOn();
   render();
   count();
   detail();
@@ -5774,9 +6232,13 @@ function search2() {
     show: "to try",
     note: "note"
   })[t.kind];
+  const at = sheets(board2);
   const things = [...board2.things.values()].filter((t) => !w.length || ok(t.id + " " + t.text)).sort((a, b) => (atlas.land.get(b.id)?.up ?? 0) - (atlas.land.get(a.id)?.up ?? 0)).slice(0, 30).map((t) => ({
     text: t.text,
-    side: side(t),
+    side: [
+      t.page !== undefined ? "page" : side(t),
+      at.get(t.id) !== leaf && at.get(t.id) !== t.id && `on ${cut(pageName(at.get(t.id)), 24)}`
+    ].filter(Boolean).join(", "),
     go: () => {
       mine2();
       goTo(t.id);
@@ -5791,7 +6253,7 @@ function search2() {
     }
   }));
   const last = lastTidy(), tidies = [
-    ...ok("tidy this map") && board2.things.size > 7 && !on.has("~tidy") ? [{ text: "Tidy this map", side: "to what stands now", go: () => tidy2() }] : [],
+    ...ok("tidy this map") && board2.things.size > 7 && !on.has("~tidy") ? [{ text: leaf ? "Tidy this page" : "Tidy this map", side: "to what stands now", go: () => tidy2(leaf || undefined) }] : [],
     ...last && ok("undo the tidying") ? [{ text: "Undo the last tidying", side: `${last.from} things before`, go: () => untidy(last.s) }] : []
   ];
   const marks = ok("keys hotkeys marks help ?") ? [{ text: matchMedia("(pointer:coarse)").matches ? "What the marks mean" : "Keys and marks", side: "?", go: () => showKeys(true) }] : [];
@@ -5897,8 +6359,12 @@ function grew(news) {
   const ids = [
     ...new Set(news.flatMap((e) => e.ops.flatMap((o) => (o.op === "add" || o.op === "set") && !(("pin" in o) && o.op === "set") && atlas.spots.has(o.id) && within2(o.id, own2) ? [o.id] : [])))
   ];
-  if (!ids.length)
-    return false;
+  if (!ids.length) {
+    const there = back ? undefined : news.filter((e) => !people2.includes(e.by)).flatMap((e) => e.ops.flatMap((o) => o.op === "add" && board2.things.has(o.id) && within2(o.id, own2) ? [o.id] : [])).at(-1);
+    if (there)
+      offer(`${named(news.at(-1).by)} answered on “${cut(pageName(pageWith(there)), 30)}”`, () => goTo(there));
+    return !!there;
+  }
   if (staying) {
     lead(ids);
     return true;
@@ -5948,7 +6414,7 @@ var mine0 = "";
 var newer = false;
 var AGAIN = "again:" + name2;
 function renew() {
-  if (!newer || still || upTo !== null || held || down.size || !panel.hidden || !spark2.hidden || !menu.hidden || !keys.hidden || !$("#big").hidden)
+  if (!newer || still || upTo !== null || held || down.size || !panel.hidden || !spark2.hidden || !menu.hidden || !keys.hidden || !leafList.hidden || !$("#big").hidden)
     return;
   if (pictures2.size || underWay || linking || things.querySelector(".page.live:not(.peek)") || !home.sure())
     return;
@@ -5997,20 +6463,19 @@ function hearAll(d) {
       newFrom = d.seen && d.seen.n < log2.length ? d.seen.n : Infinity;
   } else
     log2 = log2.concat(add);
+  if (d.all || add.some((e) => e.ops.some((o) => o.op === "undo")))
+    maps.clear();
   if (upTo !== null) {
     slider.max = String(log2.length);
     if (newFrom === Infinity && log2.slice(before).some((e) => !people2.includes(e.by)))
       newFrom = before;
     return;
   }
-  if (d.all || add.some((e) => e.ops.some((o) => o.op === "undo")))
-    atlas = chart(log2, people2);
-  else {
-    const none = undoneIn(log2);
-    for (const e of add)
-      atlas.step(e, none);
-  }
+  atlas = mapOf(leaf);
   board2 = atlas.board;
+  if (first && still && wanted && board2.things.has(wanted))
+    leaf = pageWith(wanted);
+  settleOn();
   movedAlong();
   const news = first ? [] : d.all ? log2.slice(before) : add, ids = new Set(news.flatMap((e) => e.ops.flatMap((o) => ("id" in o) && !(("pin" in o) && o.op === "set") && board2.things.has(o.id) ? [o.id] : [])));
   landed(news);
@@ -6042,13 +6507,14 @@ function hearAll(d) {
       keepUp(id);
   }
   tidied();
+  arrive();
 }
 function open2() {
   seeAll(false);
   if (!narrow() || cam.z >= 0.34 || !order.length)
     return;
   const z = 0.46, w = innerWidth / z, h = (innerHeight - 66) / z, top = atlas.spots.get(order[0].id), all = [...atlas.spots].filter(([, s]) => s.tier > 0).map(([id, s]) => {
-    const g = board2.things.get(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))), W = s.w * g, H = s.h * g, x = s.dir > 0 ? s.x - s.w / 2 : s.dir < 0 ? s.x + s.w / 2 - W : s.x - W / 2;
+    const g = here2(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))), W = s.w * g, H = s.h * g, x = s.dir > 0 ? s.x - s.w / 2 : s.dir < 0 ? s.x + s.w / 2 - W : s.x - W / 2;
     return { x, y: s.y - H / 2, X: x + W, Y: s.y + H / 2, v: s.tier * s.tier };
   });
   let best = { v: -Infinity, x: top.x - w / 2, y: top.y - h / 2 };
@@ -6068,6 +6534,8 @@ function open2() {
   show({ x: best.x, y: deep - low < h - 20 ? (low + deep - h) / 2 : best.y, w, h }, { max: z, min: z, fly: false, pad: 0 });
 }
 function keepUp(id) {
+  if (!atlas.spots.has(id))
+    return;
   const b = bounds();
   if (!narrow() && Math.min(innerWidth / b.w, innerHeight / b.h) > 0.5)
     seeAll();
@@ -6086,19 +6554,19 @@ var wanted = query.get("at");
 W.reframe = () => {
   const pad = 44;
   let b = bounds();
-  if (wanted && atlas.spots.has(wanted)) {
-    const near = new Set(ties(board2).flatMap((l) => l.a === wanted ? [l.z] : l.z === wanted ? [l.a] : []));
+  if (wanted && wanted !== leaf && atlas.spots.has(wanted)) {
+    const near = new Set(ties(board2).flatMap((l) => l.a === wanted ? [l.z] : l.z === wanted ? [l.a] : []).filter((i) => atlas.spots.has(i)));
     let x = Infinity, y = Infinity, X = -Infinity, Y = -Infinity;
     const add = (s) => {
       x = Math.min(x, s.x - s.w / 2);
       y = Math.min(y, s.y - s.h / 2);
       X = Math.max(X, s.x + s.w / 2);
       Y = Math.max(Y, s.y + s.h / 2);
-    }, on = new Set, up = board2.things.get(wanted).parent, off = (s, d) => s.x + s.w / 2 < x - d || s.x - s.w / 2 > X + d || s.y + s.h / 2 < y - d || s.y - s.h / 2 > Y + d;
+    }, on = new Set, up = here2(wanted).parent, off = (s, d) => s.x + s.w / 2 < x - d || s.x - s.w / 2 > X + d || s.y + s.h / 2 < y - d || s.y - s.h / 2 > Y + d;
     const apart = [], inside = (id) => {
       on.add(id);
       add(atlas.spots.get(id));
-      for (const t of board2.things.values())
+      for (const t of atlas.seen.things.values())
         if (t.parent === id)
           waiting.add(t.id);
     }, waiting = new Set;
@@ -6161,7 +6629,7 @@ async function settleDown() {
   await Promise.all([...things.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
   for (let i = 0;i < 60 && pending.size; i++)
     await new Promise((r) => setTimeout(r, 50));
-  if (wanted)
+  if (wanted && wanted !== leaf)
     W.reframe();
   else if (narrow()) {
     open2();
@@ -6186,6 +6654,10 @@ home.live((d) => {
 W.board = {
   cam,
   open: (id) => goTo(id),
+  turn: (id) => turnTo(id),
+  get leaf() {
+    return leaf;
+  },
   place,
   get board() {
     return board2;

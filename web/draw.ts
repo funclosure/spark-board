@@ -1,6 +1,6 @@
 // From things to HTML. Every word goes through esc() first.
-import { asked, firmness, glance, waiting, type Board, type Body, type Source, type Thing, stamp } from "../src/core.ts";
-import { bodySize, cut, start, GLYPHED, LINKED, NAMED, pageSize, tableShape, SMALL, type Atlas } from "../src/map.ts";
+import { asked, firmness, glance, leaves, plural, waiting, type Board, type Body, type Source, type Thing, stamp } from "../src/core.ts";
+import { awayName, bodySize, cut, start, GLYPHED, LINKED, NAMED, pageSize, tableShape, SMALL, type Atlas } from "../src/map.ts";
 import { painted, type Drawing } from "../src/drawing.ts";
 import type { Home } from "./home.ts";
 
@@ -123,19 +123,38 @@ export function nodes(v: View): Node[] {
         .filter((t) => t.to === v.people[0])
         .map((t) => t.id),
     ),
-    gone = (t: Thing) => v.atlas.land.get(t.id)?.past === 2;
-  return [...b.things.values()]
+    gone = (t: Thing) => v.atlas.land.get(t.id)?.past === 2,
+    news = (t: Thing) => t.n >= v.newFrom && !v.people.includes(t.nBy),
+    // (said about it, and someone is on it: that is this thing's too)
+    busy = (t: Thing) => v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean),
+    /** what is on each page whose line stands here */ inside = new Map(
+      [...v.atlas.seen.things.values()].some((t) => t.holds !== undefined)
+        ? leaves(b).map((l) => [l.id, l.ids.map((i) => b.things.get(i)!)])
+        : [],
+    );
+  return [...v.atlas.seen.things.values()]
     .filter((t) => v.atlas.spots.has(t.id))
     .map((t) => {
       const f = sure.get(t.id)!,
         g = glance(t);
-      const isNew = t.n >= v.newFrom && !v.people.includes(t.nBy),
-        // (said about it, and someone is on it: that is this thing's too)
-        on = v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean);
+      if (t.holds !== undefined) {
+        // the line of another page: a small sheet that opens it. What is new there, or waits for them, shows on it
+        const l = inside.get(t.id)!,
+          mine = l.filter((x) => yours.has(x.id)).length,
+          on = l.map(busy).find(Boolean),
+          says = [plural(t.holds, "thing"), ...(mine ? [`${mine} for you`] : [])].join(", ");
+        return {
+          id: t.id,
+          cls: `n t${v.atlas.spots.get(t.id)!.tier} k-idea s-${f.sure} leaf${l.some(news) ? " new" : ""}${mine ? " calls" : ""}${on ? " busy" : ""}`,
+          html: `<div class="in" title="Opens its own page: ${says}">${v.names ? `<span class="name">${esc(t.id)} · a page</span>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head).replace(/<\/?a\b[^>]*>/g, "")}${on ? onIt(on) : `<small class="many">${t.holds}</small>`}</span></div></div>`,
+        };
+      }
+      const isNew = news(t),
+        on = busy(t);
       return {
         id: t.id,
         cls: `n t${v.atlas.spots.get(t.id)!.tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}`,
-        html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`,
+        html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(glance(b.things.get(t.away[0].id)!).head)}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`,
       };
     });
 }

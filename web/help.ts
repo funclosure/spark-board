@@ -2,6 +2,7 @@
 const KEYS: [string, string][] = [
     ["Drop a spark", "C"],
     ["Find, or go to another board", "/"],
+    ["The pages", "P"],
     ["The next new thing", "N"],
     ["See everything", "0"],
     ["Closer, further", "+ −"],
@@ -24,6 +25,7 @@ const KEYS: [string, string][] = [
     [sign("k-so", "→"), "What follows from it"],
     [`<span class="w"><small>3</small></span>`, "How much was said about it"],
     [`<span class="w"><small class="on"><i></i><i></i><i></i></small></span>`, "Claude is on it"],
+    [`<b class="sheet"></b>`, "A page of its own: tap to open"],
     [`<b class="row1"><i></i><i></i><i></i></b>`, "Small thoughts: tap to open"],
   ];
 export const help = () =>

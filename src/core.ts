@@ -73,6 +73,15 @@ export interface Thing {
   /** who found the words it has now, when that isn't who made it */ worded?: { by: string; at: number };
   /** the entry that put it to someone */ putAt?: number;
   talk: Said[];
+  /** it has a page of its own: a map with this in its middle, and one line left where it stood. The entry that gave it one */ page?: number;
+  /** when it hangs from nothing: whose page it stands on. Without it, the first; null: a page that was begun as one, which leaves no line anywhere */
+  on?: string | null;
+  /** (only in what one page shows, see `view`: this is the line of another page, and so many things are on that) */ holds?: number;
+  /** (only there too: what it is tied to that is on another page, and what that page is called) */ away?: {
+    id: string;
+    name: string;
+    word: string;
+  }[];
   /** who had a hand in it, and when last (by entry): what someone else said after that still waits for them */
   hand: Record<string, number>;
 }
@@ -100,6 +109,8 @@ export type Op =
       lift?: number;
       to?: string;
       pin?: { x: number; y: number };
+      /** a new page, with this in its middle */ page?: true;
+      on?: string | null;
     }
   | {
       op: "set";
@@ -116,6 +127,7 @@ export type Op =
       body?: Body;
       state?: State;
       why?: string;
+      /** a page of its own, or back on the map it came from */ page?: boolean;
     }
   | { op: "link"; from: string; to: string; word: string; way?: boolean }
   | { op: "unlink"; from: string; to: string }
@@ -127,8 +139,8 @@ export type Op =
   | { op: "fold"; id: string; into: string }
   /** what stood on the map before it went behind this thing goes back there: all of it, or one with what hung from it */
   | { op: "unfold"; id: string; name?: string }
-  /** the branches are dealt out afresh around what they grow from (map.ts); nothing on the board changes */
-  | { op: "anew" }
+  /** the branches are dealt out afresh around what they grow from (map.ts), on one page or on all; nothing on the board changes */
+  | { op: "anew"; on?: string }
   | { op: "undo"; entry: string };
 
 /** One write by one author. `s` is the session it came from, so a fresh session knows what it hasn't seen. */
@@ -163,6 +175,7 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
   if (op.op === "add") {
     if (b.things.has(op.id)) return false;
     if (op.parent !== null && !b.things.has(op.parent)) return false;
+    if (op.on && !b.things.has(op.on) && !b.aka.has(op.on)) return false;
     b.aka.delete(op.id);
     b.things.set(op.id, {
       id: op.id,
@@ -178,6 +191,8 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
       lift: op.lift ?? 0,
       ...(op.to && { to: op.to, putAt: b.n }),
       ...(op.pin && { pin: op.pin }),
+      ...(op.page && { page: b.n }),
+      ...(op.on !== undefined && { on: op.on }),
       by: e.by,
       at: e.at,
       born: b.n,
@@ -265,8 +280,19 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
     next.stateBy = e.by;
     next.stateAt = e.at;
   }
+  if (op.page !== undefined && op.page !== (t.page !== undefined)) {
+    // (where things were put by hand says nothing on another map)
+    for (const x of onIt(b, op.id)) if (x.pin) b.things.set(x.id, { ...x, pin: undefined });
+    if (op.page) next.page = b.n;
+    else delete next.page;
+  }
   b.things.set(op.id, next);
   return true;
+}
+/** what goes along when a thing gets a page of its own, or gives it up: all that hangs from it, and what stands loose on its page */
+function onIt(b: Board, id: string): Thing[] {
+  const at = sheets(b, id);
+  return [...b.things.values()].filter((t) => t.id !== id && (at.get(t.id) === id || (t.page !== undefined && lineOn(b, t, at) === id)));
 }
 
 /** A thing goes off the map, and all that pointed at it points at another from now on: what hangs from it, rests on it, names it or is tied to it. */
@@ -443,6 +469,102 @@ export function childrenOf(b: Board): (id: string | null) => Thing[] {
   }
   return (id) => m.get(id) ?? [];
 }
+// ---- pages. The board stays one; a branch that has grown into a subject of its own can have a map to itself. "" is the first page
+
+/** which page each thing is seen on: a page itself on its own. `as`: as if that one were a page already */
+export function sheets(b: Board, as = ""): Map<string, string> {
+  const out = new Map<string, string>();
+  const of = (id: string): string => {
+    const had = out.get(id);
+    if (had !== undefined) return had;
+    out.set(id, ""); // (against a circle)
+    const t = b.things.get(id)!,
+      up = t.parent ?? t.on,
+      to = up && (b.things.has(up) ? up : b.aka.get(up)),
+      at = t.page !== undefined || id === as ? id : to && b.things.has(to) ? of(to) : "";
+    out.set(id, at);
+    return at;
+  };
+  for (const id of b.things.keys()) of(id);
+  return out;
+}
+/** the page where the line of a page stands. null: nowhere, it is only in the list */
+export function lineOn(b: Board, t: Thing, at = sheets(b)): string | null {
+  const up = t.parent ?? t.on;
+  if (up === null && t.parent === null && t.on === null) return null;
+  const to = up && (b.things.has(up) ? up : b.aka.get(up));
+  return (to && at.get(to)) || "";
+}
+export interface Leaf {
+  /** the thing in its middle; "" for the first page */ id: string;
+  name: string;
+  /** the page its line stands on */ in: string | null;
+  /** what stands in its middle, if anything does */ middle?: string;
+  /** all that is on it, its own middle too */ ids: string[];
+}
+/** the pages of a board, the first one first, the others in the order they came */
+export function leaves(b: Board): Leaf[] {
+  const at = sheets(b),
+    ids = new Map<string, string[]>([["", []]]);
+  for (const t of b.things.values()) if (t.page !== undefined) ids.set(t.id, []);
+  for (const [id, leaf] of at) ids.get(leaf)!.push(id);
+  // (the first is called after what stands in its middle, as the others are: the first that came of those that hold most)
+  const kids = childrenOf(b),
+    count = (t: Thing): number => 1 + (t.page !== undefined ? 0 : kids(t.id).reduce((n, k) => n + count(k), 0)),
+    loose = ids
+      .get("")!
+      .map((i) => b.things.get(i)!)
+      .filter((t) => !t.parent && !t.pin)
+      .map((t) => ({ t, n: count(t) })),
+    most = Math.max(0, ...loose.map((x) => x.n)),
+    middle = loose.find((x) => x.n * 2 >= most)?.t;
+  return [...ids]
+    .map(([id, l]) => ({
+      id,
+      name: id ? glance(b.things.get(id)!).head : middle ? glance(middle).head : "First page",
+      in: id ? lineOn(b, b.things.get(id)!, at) : null,
+      middle: id || middle?.id,
+      ids: l,
+      n: id ? b.things.get(id)!.page! : -1,
+    }))
+    .sort((x, y) => x.n - y.n)
+    .map(({ n, ...l }) => l);
+}
+/** What one page shows, as a board of its own: what is on it, and one line for each page that hangs there. */
+export function view(b: Board, leaf: string): Board {
+  if (!leaf && ![...b.things.values()].some((t) => t.page !== undefined)) return b;
+  const at = sheets(b, leaf),
+    many = new Map<string, number>(),
+    things = new Map<string, Thing>(),
+    // (looked back at from before it was one: what was put somewhere by hand was put on another map)
+    then = !!leaf && b.things.get(leaf)?.page === undefined;
+  for (const l of at.values()) many.set(l, (many.get(l) ?? 0) + 1);
+  for (const t of b.things.values())
+    if (t.id === leaf) things.set(t.id, { ...t, parent: null, pin: undefined });
+    else if (t.page !== undefined) {
+      if (lineOn(b, t, at) === leaf)
+        things.set(t.id, { ...t, body: undefined, holds: many.get(t.id)! - 1, ...(then && { pin: undefined }) });
+    } else if (at.get(t.id) === leaf) things.set(t.id, then && t.pin ? { ...t, pin: undefined } : t);
+  // (a tie that leads off this page says where to)
+  const off = b.links.filter((l) => things.has(l.from) !== things.has(l.to));
+  if (off.length) {
+    const name = new Map(leaves(b).map((l) => [l.id, l.name]));
+    for (const l of off) {
+      const [here, there] = things.has(l.from) ? [l.from, l.to] : [l.to, l.from],
+        t = things.get(here)!;
+      if (t.holds !== undefined || b.things.get(there)!.state === "dropped") continue;
+      things.set(here, { ...t, away: [...(t.away ?? []), { id: there, name: name.get(at.get(there)!) ?? "", word: l.word }] });
+    }
+  }
+  return { ...b, things, links: b.links.filter((l) => things.has(l.from) && things.has(l.to)) };
+}
+/** a thing and what is above it on the same page, nearest first. `leaf`: the page it is looked at on, for a page's own line */
+export function trunk(b: Board, id: string, leaf?: string): string[] {
+  const p = path(b, id),
+    i = p.findIndex((x, n) => x === leaf || (b.things.get(x)!.page !== undefined && (n > 0 || leaf === undefined)));
+  return i < 0 ? p : p.slice(0, i + 1);
+}
+
 /** the question a thing belongs to (itself, for a question) */
 export const questionOf = (b: Board, id: string) => path(b, id).find((i) => b.things.get(i)!.kind === "ask") ?? id;
 
@@ -514,6 +636,7 @@ export function sparks(b: Board, people: string[]): Spark[] {
   return [...b.things.values()].flatMap((t) => [
     ...(people.includes(t.by) &&
     !t.state &&
+    t.on !== null && // (a page they began is a place to put things, and asks for nothing)
     heard(t, people) < t.born &&
     last(t.id) < t.born &&
     !kids(t.id).some((k) => people.includes(k.by) && !k.state)
@@ -540,16 +663,16 @@ export function asked(b: Board, sure = firmness(b)): Thing[] {
       !t.state &&
       sure.get(t.id)!.sure !== "settled" &&
       !spoke(t) &&
-      !path(b, t.id).some((i) => b.things.get(i)!.state === "dropped") &&
+      !trunk(b, t.id).some((i) => b.things.get(i)!.state === "dropped") &&
       !said(t.id, t.to),
   );
 }
 /** what is over: decided against, or an option of a question that has its answer. The answer itself still stands */
-export function past(b: Board, sure = firmness(b)): Set<string> {
+export function past(b: Board, sure = firmness(b), leaf?: string): Set<string> {
   const out = new Set<string>();
   for (const t of b.things.values())
     if (
-      path(b, t.id).some((i, n) => {
+      trunk(b, t.id, leaf).some((i, n) => {
         const x = b.things.get(i)!,
           s = sure.get(i)!.sure;
         return s === "dropped" || (n > 0 && x.kind === "ask" && s === "settled");

@@ -66,14 +66,17 @@ const listed = (s: any) =>
       ? [{ name: a.name, at: +a.at || 0, n: +a.n || 0, yours: +a.yours || 0 }]
       : [];
   }) as About[];
-const inHash = () => {
-  try {
-    const h = decodeURIComponent(location.hash.slice(1));
-    return NAME.test(h) ? h : "";
-  } catch {
-    return "";
-  }
-};
+/** the address says which board, and after a stroke which page of it */
+const part = (n: 0 | 1) => {
+    const h = location.hash.slice(1),
+      i = h.indexOf("/");
+    try {
+      return decodeURIComponent(n ? (i < 0 ? "" : h.slice(i + 1)) : i < 0 ? h : h.slice(0, i));
+    } catch {
+      return "";
+    }
+  },
+  inHash = () => (NAME.test(part(0)) ? part(0) : "");
 if (db) all = listed((await within(db.collection("boards").get(), 8000)) ?? { docs: [] });
 const newest = [...all].sort((a, b) => b.at - a.at)[0]?.name,
   last = own.get("board:last"),
@@ -534,12 +537,17 @@ export const home: Home = {
       .catch(() => {});
   },
   // (in words that say what it is, since a Claude in a chat beside the page may be told of it with the next message)
-  eyes(id) {
-    const t = id ? board().things.get(id) : null;
-    void rooms.then((r) => r?.presence({ board: name, selected: t ? { name: t.id, says: plain(t.text) } : null })).catch(() => {});
+  eyes(id, leaf) {
+    const say = (id: string | null) => {
+      const t = id ? board().things.get(id) : null;
+      return t ? { name: t.id, says: plain(t.text) } : null;
+    };
+    void rooms.then((r) => r?.presence({ board: name, page: say(leaf), selected: say(id) })).catch(() => {});
   },
   boards: async () => all,
   go,
+  leaf: () => (inHash() === name ? part(1) : ""),
+  at: (leaf) => "#" + encodeURIComponent(name) + (leaf ? "/" + encodeURIComponent(leaf) : ""),
   live(h, l) {
     hear = h;
     lost = l;
@@ -620,7 +628,7 @@ async function open() {
 }
 /** once the board is there: who is on what, what waits to be written, and Claude */
 function begin() {
-  home.eyes?.(null);
+  home.eyes?.(null, home.leaf());
   db.collection(`${here}/on`).onSnapshot(
     (s: any) => {
       ons.clear();

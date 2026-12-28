@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="app.css">
 <body>
 <main id="stage" tabindex="0" aria-label="The board"><canvas id="land" aria-hidden="true"></canvas><div id="world"><svg id="lines" aria-hidden="true"><g id="limbs"></g><g id="ties"></g></svg><div id="things"></div><div id="fan" hidden></div><div id="hand" hidden><span></span></div></div><p id="none">Opening the board</p></main>
+<nav id="pages" hidden><button id="back" hidden><svg viewBox="0 0 20 20"><path d="M12 4.500 6.500 10l5.500 5.500"/></svg></button><button id="leaf" title="Pages (P)" aria-haspopup="dialog" aria-expanded="false"><span dir="auto"></span><svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button></nav>
+<div id="leaves" role="dialog" aria-label="Pages" hidden><div role="listbox"></div><form><svg viewBox="0 0 20 20"><path d="M10 4.500v11M4.500 10h11"/></svg><input placeholder="New page" aria-label="Name of a new page" dir="auto" autocomplete="off" maxlength="200"></form></div>
 <nav id="bar">
   <button id="name" title="Find a thing, or go to another board (/ or ⌘K)"></button>
   <button id="yours" hidden title="What is put to you"></button>

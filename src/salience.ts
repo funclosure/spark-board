@@ -1,6 +1,6 @@
 // What stands out. Weight is what a thing is worth on this board: it sets its size. Heat is how lately it was worked on: it
 // moves the ground under it. Together they are the landscape an agent reads first, and the one a person sees.
-import { asked, childrenOf, firmness, past, path, waiting, type Board } from "./core.ts";
+import { asked, childrenOf, firmness, past, path, sheets, trunk, view, waiting, type Board } from "./core.ts";
 
 export interface Ground {
   weight: number;
@@ -43,12 +43,16 @@ export function ties(b: Board): { a: string; z: string; word: string; way: boole
   return out;
 }
 
-export function ground(b: Board, people: string[] = []): Map<string, Ground> {
-  const kids = childrenOf(b),
+/** All of a board, each thing as it stands on its own page; or with `leaf` what that page shows, the lines of other pages among it. */
+export function ground(b: Board, people: string[] = [], leaf?: string): Map<string, Ground> {
+  const at = sheets(b, leaf),
+    shown = leaf === undefined ? b : view(b, leaf),
+    kids = childrenOf(b),
     wait = new Set(waiting(b, people).map((t) => t.id)),
     sure = firmness(b),
     yours = new Set(asked(b, sure).map((t) => t.id)),
-    old = past(b, sure),
+    old = past(b, sure, leaf),
+    /** the pages where something waits for a person */ calls = new Set([...yours].map((id) => at.get(id)!)),
     deg = new Map<string, number>(),
     out = new Map<string, Ground>();
   for (const t of ties(b)) {
@@ -63,9 +67,11 @@ export function ground(b: Board, people: string[] = []): Map<string, Ground> {
       h *= 0.55;
     }
   }
-  for (const t of b.things.values()) {
-    const why: string[] = [],
-      d = path(b, t.id).length - 1,
+  for (const { id, holds } of shown.things.values()) {
+    const t = b.things.get(id)!,
+      why: string[] = [],
+      p = trunk(b, t.id, leaf),
+      d = p.length - 1,
       k = kids(t.id).filter((x) => x.state !== "dropped").length,
       n = deg.get(t.id) ?? 0;
     let w = (DEPTH[d] ?? 0) + (KIND[t.kind] ?? 0) + t.lift * 0.8 + Math.min(0.9, k * 0.16) + Math.min(1, n * 0.2);
@@ -84,13 +90,16 @@ export function ground(b: Board, people: string[] = []): Map<string, Ground> {
     if (yours.has(t.id)) {
       w += 1;
       why.push("for " + t.to);
+    } else if (holds !== undefined && calls.has(t.id)) {
+      w += 0.6;
+      why.push("something waits on its page");
     }
     // (what is decided steps back, so what is still open can stand out)
     if (old.has(t.id) || (t.kind === "ask" && sure.get(t.id)!.sure === "settled") || (t.kind === "do" && t.state === "settled")) {
       w -= 0.6;
       why.push("decided");
     }
-    const gone = path(b, t.id).some((i) => b.things.get(i)!.state === "dropped");
+    const gone = p.some((i) => b.things.get(i)!.state === "dropped");
     if (gone) w = Math.min(w * 0.2, 0.3);
     const heat = gone ? 0 : (warm.get(t.id) ?? 0);
     if (heat > 0.5) why.push("just now");
@@ -98,18 +107,24 @@ export function ground(b: Board, people: string[] = []): Map<string, Ground> {
       weight: w,
       heat,
       up: Math.max(0, w) + heat * 0.7,
-      tier: STEP.filter((s) => w >= s).length,
+      // (the line of a page is the door to it, so it can always be read)
+      tier: Math.max(holds !== undefined && !gone ? 1 : 0, STEP.filter((s) => w >= s).length),
       why,
       ...(yours.has(t.id) && { put: true as const }),
       ...((gone || old.has(t.id)) && { past: gone ? 2 : 1 }),
     });
   }
   // (a few high points, most things low: when everything is large, nothing stands out)
-  const high = [...out].sort((x, y) => y[1].weight - x[1].weight);
-  for (const [tier, most] of [
-    [4, 2],
-    [3, 3 + Math.floor(out.size / 25)],
-  ] as const)
-    for (const [, g] of high.filter(([, g]) => g.tier === tier).slice(most)) g.tier--;
+  const pages = new Map<string, [string, Ground][]>();
+  for (const x of [...out].sort((x, y) => y[1].weight - x[1].weight)) {
+    const l = leaf ?? at.get(x[0])!;
+    pages.get(l)?.push(x) ?? pages.set(l, [x]);
+  }
+  for (const high of pages.values())
+    for (const [tier, most] of [
+      [4, 2],
+      [3, 3 + Math.floor(high.length / 25)],
+    ] as const)
+      for (const [, g] of high.filter(([, g]) => g.tier === tier).slice(most)) g.tier--;
   return out;
 }

@@ -11,7 +11,7 @@ You can read it and write on it from a chat or a terminal, with the artifact's o
 
 A line in `words` looks like this: `ask [name] What it says // the rest`. The name in brackets is how you refer to it.
 
-When the page is open beside your chat, you may be told what the person has in front of them: `board` is the board's name, and `selected` the thing they chose, by `name` and with what it `says`. "This" and "here" then mean that thing.
+When the page is open beside your chat, you may be told what the person has in front of them: `board` is the board's name, `page` the page of it they are on (nothing: the first), and `selected` the thing they chose, by `name` and with what it `says`. "This" and "here" then mean that thing.
 
 ## Write
 
@@ -32,6 +32,7 @@ A comment on the page that was sent to you is about the thing it sits on. If it 
 - A first word can give a line a shape: `ask` (or end with ?), `so` (a conclusion), `for` / `against`, `fact`, `do` (a next step), `note`. A line that starts with `!` stands out more.
 - `[new-name] Words` gives a new thing its name. `[name]` inside a line ties it to that thing. ` | [name]` at the end says it rests on it, ` | https://…` gives a source.
 - To change what is there, one to a line: `settle name: why` · `edit name: new words // the rest` · `say name: a remark` · `done name` · `drop name: why` · `reopen name` · `raise name` · `lower name` · `move name under other` · `fold one, two into name: what stands now`
+- Pages: a board can have several, each a map of its own. `page name` gives a branch one and leaves a line where it was, `page [short] Some words` begins a new one, `unpage name` puts it back. In `words`, each page has a part of its own that begins with `PAGE`. Names and ties go across pages. (The small working pages of `try` are something else.)
 - `@you` after a question puts it to the person. At most one or two at a time.
 - A drawing: under a line, indented, a fence that begins ```` ```svg 240x150 ```` with one `<svg viewBox="0 0 240 150">` in it. Colours by name, so it holds in light and dark: `var(--ink)` `var(--soft)` `var(--line)` `var(--accent)` `var(--good)` `var(--bad)`. Few words in it, 11 or larger, and give them a `fill` of their own.
 - A picture of the real thing: add the file to the artifact as an asset, name it in your document beside `lines` as `"pictures": { "haring.jpg": "<the asset's id>" }`, and write `Keith Haring, for the dance | haring.jpg 200 | https://where-it-is-from` (200 wide on the map, whole when tapped).

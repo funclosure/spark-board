@@ -832,7 +832,7 @@ for (const [engine, launch] of engines)
             v = p.viewportSize()!;
           expect([m.x >= 0, m.y >= 0, m.x + m.width <= v.width, m.y + m.height <= v.height]).toEqual([true, true, true, true]);
           expect((await menu.innerText()).replace(/\s+/g, " ")).toBe(
-            "Raise stands out more Lower stands out less Link tie it to something else Settle this is decided Drop this isn't it",
+            "Raise stands out more Lower stands out less Link tie it to something else Page a map of its own Settle this is decided Drop this isn't it",
           );
           // (Escape takes away the menu first, then the panel; a tap elsewhere in the panel only the menu)
           await p.locator("#panel .acts").press("Escape");
@@ -1187,6 +1187,89 @@ for (const [engine, launch] of engines)
       );
       expect(drag.p95).toBeLessThan(60);
       expect(land).toBeLessThan(1500);
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("a branch gets a page of its own; its line opens it, and Back goes back", async () => {
+      const b = engine + "-leaf";
+      write(b, SEED + "\nlink file -- files: the same file", me);
+      const p = await open(b),
+        shown = () => p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".n")].map((e) => e.dataset.id).sort()),
+        title = () => p.textContent("#leaf span");
+      expect([await title(), await p.isVisible("#back")]).toEqual(["Which store?", false]);
+      await p.click('[data-id="sqlite"] .w');
+      await p.click("#panel .acts");
+      await p.click('#panel [data-act="page"]');
+      // (they are taken there, and one line stays behind)
+      await p.waitForFunction(() => document.querySelector("#leaf span")!.textContent === "SQLite");
+      expect(await shown()).toEqual(["file", "sqlite"]);
+      expect(p.url()).toEndWith("#sqlite");
+      expect(await p.textContent('[data-id="file"] .away')).toBe("Which store?");
+      await p.click("#back");
+      expect(await shown()).toEqual(["files", "pick", "sqlite", "store"]);
+      expect(await p.textContent(".n.leaf .many")).toBe("1");
+      // a tap on the line opens it; Back in the browser goes back, and forward again
+      await p.click('[data-id="sqlite"] .w');
+      expect(await shown()).toEqual(["file", "sqlite"]);
+      await p.goBack();
+      expect(await title()).toBe("Which store?");
+      await p.goForward();
+      expect(await title()).toBe("SQLite");
+      // opened anew they are where they were, and a tie goes to what it names
+      await p.reload();
+      await p.waitForSelector(".n");
+      expect(await shown()).toEqual(["file", "sqlite"]);
+      await p.click('[data-id="file"] .away');
+      await p.waitForSelector('[data-id="files"].sel');
+      expect(await title()).toBe("Which store?");
+      // while they are on it, someone else gives it up: they are where its things are now
+      await p.click('[data-id="sqlite"] .w');
+      expect(await title()).toBe("SQLite");
+      write(b, "unpage sqlite", me);
+      await p.waitForFunction(() => document.querySelectorAll(".n").length === 5);
+      expect(await title()).toBe("Which store?");
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("the list of pages: begin one, put something on it, and see where something waits", async () => {
+      const b = engine + "-leaves";
+      write(b, SEED, me);
+      const p = await open(b, engine === "webkit"),
+        title = () => p.textContent("#leaf span"),
+        row = (id: string) => p.textContent(`#leaves [data-leaf="${id}"] span + span`);
+      await p.click("#leaf");
+      await p.fill("#leaves input", "Kitchen plans");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => document.querySelector("#leaf span")!.textContent === "Kitchen plans");
+      expect(await p.isVisible("#leaves")).toBe(false);
+      await p.click("#plus");
+      await p.fill("#spark textarea", "A shelf by the window");
+      await p.click("#spark .go");
+      await p.waitForFunction(() => document.querySelectorAll(".n").length === 2);
+      expect(load(b).board.things.get("kitchen-plans")).toMatchObject({ by: "robin", on: null });
+      expect(sparks(load(b).board, ["robin"]).map((s) => s.t.on)).toEqual(["kitchen-plans"]);
+      // what comes on another page moves nobody: a dot at the name, and the list says where
+      write(b, "ask [where] Where does it go? @robin", me, { under: "files" });
+      await p.waitForSelector("#leaf.else");
+      expect(await title()).toBe("Kitchen plans");
+      await p.click("#leaf");
+      expect([await row(""), await row("kitchen-plans")]).toEqual(["1 for you", "1"]);
+      await p.keyboard.press("Escape");
+      await p.click("#yours");
+      await p.waitForSelector('[data-id="where"].sel');
+      expect(await title()).toBe("Which store?");
+      // (and looking back works on the page they are on)
+      await p.click("#panel .x0");
+      await p.keyboard.press("r"); // (a narrow bar leaves the button out when it has both to tell)
+      await p.evaluate(() => {
+        const s = document.querySelector<HTMLInputElement>("#time input")!;
+        s.value = "1";
+        s.dispatchEvent(new Event("input"));
+      });
+      expect(await p.locator(".n").count()).toBe(5);
+      await p.click("#now");
       expect(p.errors).toEqual([]);
       await p.close();
     });

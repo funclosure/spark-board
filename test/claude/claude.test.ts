@@ -117,6 +117,25 @@ for (const [engine, launch] of engines)
       return Object.assign(p, { errors });
     };
 
+    test("a new page asks Claude for nothing; what is put on it does, the address says where they are, and Claude hears which page it is", async () => {
+      const c = await room(),
+        p = await open(c, { board: "garden", claude: `{ answers: [["write", { lines: "Then a shelf" , near: "pots" }]] }` });
+      await put(p, "a", { by: "claude", lines: "[roof] A garden on the roof\n  [pots] Three pots" }, "garden");
+      await until(p, "pots");
+      await p.click("#leaf");
+      await p.fill("#leaves input", "Kitchen");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => document.querySelector("#leaf span")!.textContent === "Kitchen");
+      expect(new URL(p.url()).hash).toBe("#garden/kitchen");
+      await p.waitForTimeout(2200);
+      expect(Object.keys(await docs(p)).filter((k) => k.startsWith("boards/garden/on/"))).toEqual([]);
+      await p.reload();
+      await p.waitForFunction(() => document.querySelector("#leaf span")?.textContent === "Kitchen");
+      await p.waitForFunction(() => (window as any).fakeRead()["boards/garden"]?.data.words.includes("PAGE"));
+      expect(p.errors).toEqual([]);
+      await c.close();
+    });
+
     test("an empty board says how to begin; a spark is kept, and there again after opening anew", async () => {
       const c = await room(),
         p = await open(c, { init: "window.fakeWithout=['sample']" });
@@ -302,6 +321,7 @@ for (const [engine, launch] of engines)
       await p.click(`[data-id="water"] .w`);
       expect(await p.evaluate(() => (window as any).fakeEyes)).toEqual({
         board: "board",
+        page: null,
         selected: { name: "water", says: "Who waters it?" },
       });
       await p.keyboard.press("Escape");

@@ -38,6 +38,8 @@ export const VERBS = [
   "say",
   "fold",
   "unfold",
+  "page",
+  "unpage",
 ] as const;
 const isKind = (v: string): v is Kind => (KINDS as readonly string[]).includes(v);
 const STOP = new Set(
@@ -481,6 +483,49 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       last = null;
       continue;
     }
+    if (verb === "page" || verb === "unpage") {
+      // "page name" gives a branch a map of its own, "unpage name" puts it back; "page Some words" begins a new one, with its line where it is indented
+      const bare = rest.replace(/^\[([^\]\s]+)\]$/, "$1").toLowerCase(),
+        lines = [...b.things.values()],
+        by = b.things.has(bare) ? bare : lines.find((t) => t.text.toLowerCase() === rest.toLowerCase())?.id,
+        f = by ? { id: by } : verb === "unpage" || /^[a-z]/.test(rest) ? find(b, rest) : { slip: "" };
+      last = null;
+      if ("id" in f) {
+        row.id = last = f.id;
+        if ((b.things.get(f.id)!.page !== undefined) !== (verb === "page")) act({ op: "set", id: f.id, page: verb === "page" }, f.id);
+        else if (verb === "unpage") slip(i, `[${f.id}] has no page of its own`);
+        continue;
+      }
+      if (verb === "unpage") {
+        slip(i, f.slip);
+        continue;
+      }
+      const name = rest.match(/^\[([^\]\s]{1,32})\]\s+/),
+        [text, more] = halves(rest.slice(name?.[0].length ?? 0).trim()),
+        id = name?.[1].toLowerCase() ?? nameFor(b, text),
+        parent = stack.at(-2)?.id ?? ctx;
+      if (!text) slip(i, "page name, for a branch that is to have a map of its own; or page and a few words, for a new one");
+      else if (b.things.has(id)) slip(i, `[${id}] is already on the board; page ${id} gives it a map of its own`);
+      else {
+        row.id = id;
+        if (wide(text) > GLANCE + 8) out.long.push(id);
+        act(
+          {
+            op: "add",
+            id,
+            kind: "idea",
+            text,
+            ...(more && { more }),
+            parent,
+            page: true,
+            ...(!parent && { on: null }),
+            ...(m![2] && { lift: m![2].length }),
+          },
+          id,
+        );
+      }
+      continue;
+    }
     if (verb === "unfold") {
       const ref = rest.replace(/^\[|\]$/g, "").toLowerCase(),
         f = find(b, rest);
@@ -521,6 +566,11 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       }
       // (nor does a question an agent has put go away because someone says something else beside it: it is settled first, or it stays)
       if (pair) {
+        const paged = all.find((x) => b.things.get(x)!.page !== undefined);
+        if (paged) {
+          slip(i, `[${paged}] has a page of its own, so it stays. unpage ${paged} first, if it is to go`);
+          continue;
+        }
         const open = stillAsked(b, all, hooks.people),
           said = notRead(b, all, hooks);
         if (open.length || said) {
@@ -538,7 +588,10 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       // (what is still open stays on the map: a question, a step to take, something a person waits on)
       const sure = firmness(b),
         wait = new Set(sparks(b, hooks.people ?? []).map((s) => s.t.id)),
-        live = (t: Thing) => wait.has(t.id) || (!t.state && (t.kind === "do" || (t.kind === "ask" && sure.get(t.id)!.sure !== "settled"))),
+        live = (t: Thing) =>
+          t.page !== undefined ||
+          wait.has(t.id) ||
+          (!t.state && (t.kind === "do" || (t.kind === "ask" && sure.get(t.id)!.sure !== "settled"))),
         sift = (id: string, top: boolean) => {
           const t = b.things.get(id)!;
           if (t.state === "dropped") return;
@@ -700,6 +753,10 @@ function reads(b: Board, verb: string, rest: string, capital: boolean, inside: b
     if (!l) return false;
     return (is(l[1]) && is(l[3])) || (!capital && !!l[2] && (is(l[1]) || is(l[3]) || (few(l[1]) && few(l[3]))));
   }
+  // ("page Herbs and pots" begins one, "page numbers look wrong" is a thought about numbers)
+  if (verb === "page")
+    return !capital && (/^\[[^\]\s]+\]/.test(rest) || b.things.has(rest.toLowerCase()) || (!inside && /^[^\sa-z]/.test(rest)));
+  if (verb === "unpage") return true;
   if (verb === "say") return !capital && is(rest.split(/:\s/)[0]) && /:\s+\S/.test(rest);
   if (verb === "fold" && !capital && /\sinto\s/.test(rest.split(/:\s/)[0])) return true;
   if (verb === "turn") {
@@ -877,14 +934,22 @@ const bodyText = (t: Thing) => {
 export const srcShort = (s: Source) => (s.t === "file" ? s.path.split("/").at(-1)! + (s.line ? ":" + s.line : "") : srcText(s));
 export function lineOf(
   t: Thing,
-  o: { home?: string; sure?: string; because?: string; /** full paths */ far?: boolean; /** the few words only */ brief?: boolean } = {},
+  o: {
+    home?: string;
+    sure?: string;
+    because?: string;
+    /** full paths */ far?: boolean;
+    /** the few words only */ brief?: boolean;
+    /** what is on the page it has, when that isn't told here */ leaf?: string;
+  } = {},
 ) {
   const mark =
-    o.sure === "shaken"
-      ? ` (SHAKEN: [${o.because}] no longer holds)`
-      : t.state
-        ? ` (${t.kind === "do" && t.state === "settled" ? "done" : t.state}${t.why ? ": " + t.why : ""})`
-        : "";
+      o.sure === "shaken"
+        ? ` (SHAKEN: [${o.because}] no longer holds)`
+        : t.state
+          ? ` (${t.kind === "do" && t.state === "settled" ? "done" : t.state}${t.why ? ": " + t.why : ""})`
+          : "",
+    leaf = t.page === undefined ? "" : o.leaf !== undefined ? ` (has a page of its own: ${o.leaf})` : "";
   const on = [
     ...(t.rests.length ? [t.rests.map((r) => `[${r}]`).join(" ")] : []),
     ...t.src.map((s) => (o.far ? srcText(s, o.home) : srcShort(s))),
@@ -892,7 +957,7 @@ export function lineOf(
     .filter(() => !o.brief)
     .map((x) => " | " + x)
     .join("");
-  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? (o.brief ? " //…" : " // " + t.more) : ""}${bodyText(t)}${on}${mark}`;
+  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? (o.brief ? " //…" : " // " + t.more) : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
 /** What a thing shows, in lines. A page's code is told only when asked for: it is long, and says little about the thought. */
 export function bodyLines(y: Body, code = true): string[] {
