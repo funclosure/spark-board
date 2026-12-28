@@ -1,6 +1,6 @@
 {
   "name": "spark-board",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A thinking board you and Claude share: a mind map that lays itself out, where you drop a spark anywhere and Claude answers right on the map. Private, in your own Claude account.",
   "author": { "name": "funclosure", "url": "https://github.com/funclosure" },
   "homepage": "https://github.com/funclosure/spark-board",
