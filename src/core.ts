@@ -19,7 +19,22 @@ export type Body =
   | { t: "code"; text: string; lang: string }
   /** a question to try before the answer shows: what to choose from, and which it is. With one, there is only something to look at */
   | { t: "guess"; choices: { text: string; /** what it says to whoever chose it */ why?: string }[]; right: number }
-  | { t: "image"; file: string; w: number; h: number; /** how wide it stands on the map */ at?: number };
+  | { t: "image"; file: string; w: number; h: number; /** how wide it stands on the map */ at?: number }
+  /** names this board knows, so that "@ada-lovelace" in any line means her */
+  | { t: "names"; of: Who[] };
+
+/** someone, or something, that has a name here */
+export interface Who {
+  /** what stands after the @ */ id: string;
+  name: string;
+  /** who or what that is, in a few words */ more?: string;
+  /** what else they are called */ aka?: string[];
+  pic?: string;
+  url?: string;
+}
+
+/** and on which list it is; `faces`: the others there have a face, so it stands among them with its letters in place of one */
+export type Known = Who & { in: string; faces?: boolean };
 
 /** lines of a code, from the first to the last of them, counted from 1 */
 export type Lines = [number, number];
@@ -147,6 +162,8 @@ export type Op =
   | { op: "say"; id: string; name: string; text: string; more?: string; body?: Body; lines?: Lines }
   /** what someone thinks it is, before the answer shows. It changes nothing on the map */
   | { op: "guess"; id: string; n: number }
+  /** a list of names has some more, or some changed, or fewer: without telling all of it again */
+  | { op: "names"; id: string; add?: Who[]; drop?: string[] }
   /** it has had its time, with all that hangs from it: off the map, and behind the thing it led to */
   | { op: "fold"; id: string; into: string }
   /** what stood on the map before it went behind this thing goes back there: all of it, or one with what hung from it */
@@ -169,6 +186,8 @@ export interface Board {
   links: Link[];
   /** names of what was merged, and where they lead now */
   aka: Map<string, string>;
+  /** whom "@name" can mean, and the list that says so. A new map whenever it changes */
+  whos: Map<string, Known>;
   /** entries applied so far, undone ones included */
   n: number;
   undone: Set<string>;
@@ -176,7 +195,7 @@ export interface Board {
   lost: { entry: string; op: Op }[];
 }
 
-export const empty = (): Board => ({ things: new Map(), links: [], aka: new Map(), n: 0, undone: new Set(), lost: [] });
+export const empty = (): Board => ({ things: new Map(), links: [], aka: new Map(), whos: new Map(), n: 0, undone: new Set(), lost: [] });
 
 const joins = (l: Link, a: string, z: string) => (l.from === a && l.to === z) || (l.from === z && l.to === a);
 
@@ -217,6 +236,7 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
     });
     const up = op.parent !== null && b.things.get(op.parent);
     if (up) b.things.set(up.id, { ...up, hand: hand(up) });
+    enlist(b, op.id, op.body);
     return true;
   }
   if (op.op === "link") {
@@ -252,6 +272,16 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
   if (op.op === "guess") {
     if (t.body?.t !== "guess" || !t.body.choices[op.n]) return false;
     b.things.set(t.id, { ...t, guesses: { ...t.guesses, [e.by]: [...(t.guesses?.[e.by] ?? []), op.n] } });
+    return true;
+  }
+  if (op.op === "names") {
+    if (t.body?.t !== "names") return false;
+    const now = new Map(t.body.of.map((w) => [w.id, w]));
+    for (const w of op.add ?? []) now.set(w.id, w);
+    for (const w of op.drop ?? []) now.delete(w);
+    const body: Body = { t: "names", of: [...now.values()] };
+    b.things.set(t.id, { ...t, body, n: b.n, nBy: e.by, hand: hand(t) });
+    enlist(b, t.id, body);
     return true;
   }
   if (op.op === "fold") {
@@ -321,7 +351,16 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
     else delete next.page;
   }
   b.things.set(op.id, next);
+  if (op.body) enlist(b, op.id, op.body);
   return true;
+}
+/** the names a list holds are known on the whole board. They stay known when the list goes behind something, for the lines that use them stay */
+function enlist(b: Board, id: string, y?: Body) {
+  if (y?.t !== "names" && ![...b.whos.values()].some((w) => w.in === id)) return;
+  b.whos = new Map([...b.whos].filter(([, w]) => w.in !== id));
+  if (y?.t !== "names") return;
+  const faces = y.of.filter((w) => w.pic).length > 2;
+  for (const w of y.of) if (!b.whos.has(w.id)) b.whos.set(w.id, { ...w, in: id, ...(faces && { faces }) });
 }
 /** what goes along when a thing gets a page of its own, or gives it up: all that hangs from it, and what stands loose on its page */
 function onIt(b: Board, id: string): Thing[] {
@@ -484,6 +523,86 @@ export function replay(log: Entry[], upTo = log.length): Board {
   return b;
 }
 
+// ---- "@name": someone or something this board knows
+const CALLED = /(?<![A-Za-z0-9_.@/=])@([\p{L}\p{N}_-]+)/gu,
+  /** (a name is over where no letter follows it; a 的 or an 's may) */
+  over = (rest: string) => !/^(?:[\p{Script=Latin}\p{N}_]|-[\p{L}\p{N}])/u.test(rest),
+  /** (what stands in `code` is no name) */
+  apart = (s: string, f: (s: string) => string) =>
+    s.includes("`")
+      ? s
+          .split(/(`[^`]*`)/)
+          .map((x, i) => (i % 2 ? x : f(x)))
+          .join("")
+      : f(s);
+/** the words, with `put` in the place of each "@name" that means someone here; `not`: of one that means nobody */
+export function calling(b: Board, s: string, put: (w: Known) => string, not?: (run: string) => void): string {
+  if (!b.whos.size || !s.includes("@")) return s;
+  return apart(s, (s) =>
+    s.replace(CALLED, (all, run: string) => {
+      const r = run.toLowerCase();
+      for (let n = r.length; n > 0; n--) {
+        const w = b.whos.get(r.slice(0, n));
+        if (w && over(r.slice(n))) return put(w) + run.slice(n);
+      }
+      not?.(run);
+      return all;
+    }),
+  );
+}
+/** the words as they are read aloud: "@ada-lovelace" is Ada Lovelace */
+export const plainly = (b: Board, s: string) => calling(b, s, (w) => w.name);
+/** everyone these words name, each once */
+export function whoIn(b: Board, s: string): Known[] {
+  const out = new Map<string, Known>();
+  calling(b, s, (w) => (out.set(w.id, w), ""));
+  return [...out.values()];
+}
+/** the one a thing is about and nothing else: it stands on the map for them */
+export function alone(b: Board, t: Pick<Thing, "text" | "body">): Known | undefined {
+  const w = t.text[0] === "@" && !t.body ? whoIn(b, t.text)[0] : undefined;
+  return w && t.text.trim().toLowerCase() === "@" + w.id ? w : undefined;
+}
+const byName = new WeakMap<Board["whos"], [string, string][]>();
+/** "@Ada Lovelace", as it is typed, is kept as "@ada-lovelace": then it still means her when her name is written differently one day */
+export function known(b: Board, s: string): string {
+  if (!b.whos.size || !s.includes("@")) return s;
+  let all = byName.get(b.whos);
+  if (!all) {
+    all = [...b.whos.values()].flatMap((w) => [w.name, ...(w.aka ?? [])].map((n): [string, string] => [n.toLowerCase(), w.id]));
+    byName.set(
+      b.whos,
+      all.sort((x, y) => y[0].length - x[0].length),
+    ); // (the longest first: "Ada" isn't Ada Lovelace)
+  }
+  return apart(s, (s) => {
+    let out = "",
+      from = 0;
+    for (const m of s.matchAll(/(?<![A-Za-z0-9_.@/=])@(?=[\p{L}\p{N}])/gu)) {
+      const at = m.index + 1,
+        rest = s.slice(at),
+        hit = all.find(([n]) => rest.slice(0, n.length).toLowerCase() === n && over(rest.slice(n.length)));
+      if (!hit) continue;
+      out += s.slice(from, at) + hit[1];
+      from = at + hit[0].length;
+    }
+    return out + s.slice(from);
+  });
+}
+/** what stands after the @ for a name. `had`: whether another has that already */
+export function handle(name: string, had: (id: string) => boolean): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/['’.]/g, "")
+      .replace(/[^\p{L}\p{N}]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "name";
+  let id = base;
+  for (let k = 2; had(id); k++) id = `${base}-${k}`;
+  return id;
+}
+
 /** where lines of a code are once it has been changed: with the same words, or else where those stood that took their place */
 export function follow(was: string, now: string, [a, z]: Lines): Lines {
   const o = was.split("\n").map((l) => l.trimEnd()),
@@ -591,7 +710,7 @@ export function leaves(b: Board): Leaf[] {
   return [...ids]
     .map(([id, l]) => ({
       id,
-      name: id ? glance(b.things.get(id)!).head : middle ? glance(middle).head : "First page",
+      name: id ? plainly(b, glance(b.things.get(id)!).head) : middle ? plainly(b, glance(middle).head) : "First page",
       in: id ? lineOn(b, b.things.get(id)!, at) : null,
       middle: id || middle?.id,
       ids: l,
@@ -706,7 +825,8 @@ export function sparks(b: Board, people: string[]): Spark[] {
   return [...b.things.values()].flatMap((t) => [
     ...(people.includes(t.by) &&
     !t.state &&
-    t.on !== null && // (a page they began is a place to put things, and asks for nothing)
+    t.on !== null && // (a page they began is a place to put things, and asks for nothing; nor do names they put down)
+    t.body?.t !== "names" &&
     heard(t, people) < t.born &&
     last(t.id) < t.born &&
     !kids(t.id).some((k) => people.includes(k.by) && !k.state)

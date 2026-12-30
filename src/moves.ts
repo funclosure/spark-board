@@ -1,6 +1,21 @@
 // What a person does on the page, turned into entries of the log, and how an entry is taken back. Nothing here knows where a board is kept:
 // the server on this Mac and the page that lives in a Claude Artifact both use it.
-import { KINDS, leaves, linesIn, replay, type Board, type Body, type Entry, type Lines, type Op, type State } from "./core.ts";
+import {
+  handle,
+  KINDS,
+  known,
+  leaves,
+  linesIn,
+  replay,
+  type Board,
+  type Body,
+  type Entry,
+  type Lines,
+  type Op,
+  type State,
+  type Who,
+} from "./core.ts";
+import { nameLine, SHUT } from "./lang.ts";
 
 /** why something can't be done, in words for the person who asked */
 export class No extends Error {
@@ -22,7 +37,7 @@ export const one = (board: Board, v: unknown) => {
   return !i ? null : board.things.has(i) ? i : (board.aka.get(i) ?? null);
 };
 
-export const MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess"] as const;
+export const MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess", "name"] as const;
 export type Move = (typeof MOVES)[number];
 /** One thing a person did, as changes to the log, and what the page hears back. Throws `No` when it can't be. */
 export function move(
@@ -33,7 +48,7 @@ export function move(
 ): { ops: Op[]; back: { id?: string; said?: string; ok?: true } } {
   if (what === "spark") {
     const body = b?.picture ? picture(b.picture) : null,
-      text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null),
+      text = known(board, str(b?.text, 8000) ?? "") || (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null),
       on = b?.on ? one(board, b.on) : null,
       pin = spot(b?.at),
       leaf = b?.leaf ? one(board, b.leaf) : null;
@@ -88,6 +103,25 @@ export function move(
     return { ops: [{ op: "add", id, kind: "idea", text, parent: null, page: true, on: null }], back: { id } };
   }
   const id = one(board, b?.id);
+  if (what === "name") {
+    // (on the list they have open, or the one written to last; the first name on a board begins one)
+    const lists = [...board.things.values()].filter((t) => t.body?.t === "names" && t.state !== "dropped"),
+      list = id ? lists.find((t) => t.id === id) : lists.sort((x, y) => x.n - y.n).at(-1);
+    if (typeof b?.drop === "string") {
+      if (list?.body?.t !== "names" || !list.body.of.some((w) => w.id === b.drop)) throw new No("that name is no longer on the list", 409);
+      return ok({ op: "names", id: list.id, drop: [b.drop] });
+    }
+    const n = str(b?.add, 300) && nameLine(b.add.trim().replace(/\s*\n\s*/g, " "), SHUT);
+    if (!n) throw new No("which name?");
+    const same = (w: Who) => [w.name, ...(w.aka ?? [])].some((x) => x.toLowerCase() === n.who.name.toLowerCase());
+    if ([...board.whos.values()].some(same)) throw new No(`“${n.who.name}” is on the list already`, 409);
+    const who: Who = { ...n.who, id: handle(n.id ?? n.who.name, (x) => board.whos.has(x)) };
+    if (list) return ok({ op: "names", id: list.id, add: [who] });
+    let as = "names";
+    for (let k = 2; board.things.has(as) || board.aka.has(as); k++) as = `names-${k}`;
+    const leaf = b?.leaf ? one(board, b.leaf) : null;
+    return ok({ op: "add", id: as, kind: "idea", text: "Names", parent: null, body: { t: "names", of: [who] }, ...(leaf && { on: leaf }) });
+  }
   if (what === "page") {
     if (!id || typeof b?.page !== "boolean") throw new No("which one?");
     // (the first page without its middle would be nothing but a line)
@@ -166,6 +200,14 @@ const text = (v: unknown) => typeof v === "string",
       : s?.t === "said"
         ? text(s.text)
         : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num),
+  who = (w: any) =>
+    text(w?.id) &&
+    /^[\p{L}\p{N}_-]+$/u.test(w.id) &&
+    text(w.name) &&
+    may(w.more, text) &&
+    may(w.aka, (v) => list(v, text)) &&
+    may(w.pic, text) &&
+    may(w.url, (v) => text(v) && /^https?:\/\//.test(v)),
   body = (y: any) =>
     y?.t === "table"
       ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0
@@ -179,7 +221,9 @@ const text = (v: unknown) => typeof v === "string",
               ? text(y.text) && text(y.lang)
               : y?.t === "guess"
                 ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right]
-                : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
+                : y?.t === "names"
+                  ? list(y.of, who)
+                  : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
   words = (o: any) =>
     may(o.more, text) &&
     may(o.body, body) &&
@@ -206,6 +250,7 @@ const text = (v: unknown) => typeof v === "string",
     unlink: (o) => text(o.from) && text(o.to),
     merge: (o) => text(o.id) && text(o.into) && may(o.why, text),
     guess: (o) => text(o.id) && Number.isInteger(o.n),
+    names: (o) => text(o.id) && may(o.add, (v) => list(v, who)) && may(o.drop, (v) => list(v, text)),
     say: (o) => text(o.id) && text(o.name) && text(o.text) && words(o),
     fold: (o) => text(o.id) && text(o.into),
     unfold: (o) => text(o.id) && may(o.name, text),

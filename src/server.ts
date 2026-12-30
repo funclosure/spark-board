@@ -85,7 +85,7 @@ function hostsFor(port: number, extra: string[]) {
 /** the most one request may hold: a photo, made smaller on the phone before it's sent */
 const PICTURE = 6_000_000;
 let built: { at: number; js: string } | null = null;
-const PARTS = ["app.ts", "draw.ts", "help.ts", "home.ts", "land.ts", "viewer.ts"]
+const PARTS = ["app.ts", "code.ts", "draw.ts", "help.ts", "home.ts", "land.ts", "names.ts", "viewer.ts"]
     .map((f) => join(WEB, f))
     .concat(["core.ts", "map.ts", "salience.ts"].map((f) => join(import.meta.dir, f))),
   newest = (l: string[]) => Math.max(...l.map((f) => statSync(f).mtimeMs));

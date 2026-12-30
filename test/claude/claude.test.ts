@@ -507,6 +507,35 @@ for (const [engine, launch] of engines)
       await c.close();
     });
 
+    test("names: Claude puts a list and a map of it on the board, a person names one with @, and Claude hears who is meant", async () => {
+      const c = await room(),
+        p = await open(c, {
+          claude: `async (turns, t) => { await t.write({lines: "[more] @ada-lovelace saw it first", near: "people"}) }`,
+        });
+      await put(p, "a", {
+        lines:
+          "[people] People\n  ```names\n  Ada Lovelace // wrote the first program\n  Alan Turing\n  ```\n[who] Who began it\n  @ada-lovelace\n  @alan-turing\nlink ada-lovelace -> alan-turing: answered by him",
+      });
+      await told(p, "a");
+      await until(p, "ada-lovelace");
+      expect(await p.textContent('[data-id="ada-lovelace"] .w')).toBe("Ada Lovelace");
+      await p.click("#plus");
+      await p.locator("#spark textarea").focus();
+      await p.keyboard.type("What did @lov");
+      await p.keyboard.press("Enter");
+      await p.keyboard.type("see?");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => (window as any).fakeAsked);
+      const [a] = (await p.evaluate(() => (window as any).fakeAsked)) as any[],
+        said = JSON.stringify(a.turns);
+      expect(said).toContain("What did @ada-lovelace see?");
+      expect(said).toContain("@ada-lovelace is Ada Lovelace, wrote the first program");
+      expect(said).toContain("Known here by name (in [people])");
+      await until(p, "more");
+      expect(await p.textContent('[data-id="more"] .w')).toContain("Ada Lovelace saw it first");
+      await c.close();
+    });
+
     test("a picture comes with a spark, is kept, and Claude is shown it", async () => {
       const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         c = await room(),

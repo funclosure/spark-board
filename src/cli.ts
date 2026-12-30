@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import type { Run } from "./answer.ts";
 import { nudge as passOn, put as act } from "./act.ts";
 import { ago, asked, firmness, KINDS, plural, replay, saidOf, sparks, type Board, type Entry, type Spark, type Thing } from "./core.ts";
-import { find, search, srcText, VERBS } from "./lang.ts";
+import { find, meant, search, srcText, VERBS } from "./lang.ts";
 import { closeUp, news, outline, spark, standing } from "./read.ts";
 import {
   boardHere,
@@ -34,6 +34,7 @@ import {
   type Who,
   drawIn,
 } from "./store.ts";
+import { whoHas } from "./tools.ts";
 
 const HELP = `board: a map of what matters in a piece of work, that you and people build together and that stays
 
@@ -94,6 +95,12 @@ GUESS  A question to try before the answer shows:  \`\`\`guess  one choice to a 
        board read name  says what someone chose.
        Options told apart by the same few points read best as a table under their question.
        A page is one file, has no network, and gets --ink --soft --line --paper --accent
+NAMES TO USE WITH @   A board can know people, places, terms by name. A list of them is a thing like any other, with a fence:
+       \`\`\`names   one to a line:  Ada Lovelace // wrote the first program | ada.jpg | https://…     (picture, link and other names are optional)
+       Then @ada-lovelace in any line shows her name and face, and whoever answers knows who is meant. People get the names as they type @.
+       A line with nothing but @ada-lovelace stands for her: one such line each, and links with a word between them, make a map of people.
+       edit people: and a fence with  + Grace Hopper // …  or  - Ada Lovelace  changes the list and leaves the rest. A long list goes in from a
+       file: board write < people.txt     board find words  looks among the names too
 WITH PEOPLE   Which look? @robin          puts it to that person: it stands out for them until they answer. Only for what is really theirs to say
               board reply name "words"    (the same as say)     board wait [--for 10m] [--all]   until someone leaves a spark (--all: on any board)
               A spark may be a photo: the answer to board wait, and board read name, say where it is kept.
@@ -278,6 +285,7 @@ try {
     const { board } = need(),
       sure = firmness(board),
       hit = search(board, argv.join(" ")),
+      names = whoHas(board, argv.join(" ")),
       top = hit.slice(0, 12);
     say(
       hit.length
@@ -287,8 +295,17 @@ try {
               return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.more ? " // " + t.more : ""} (${t.kind === "ask" && f === "said" ? "open" : f}${t.parent ? `, in [${t.parent}]` : ""})`;
             })
             .join("\n") + (hit.length > 12 ? `\n… ${hit.length - 12} more; another word narrows it` : "")
-        : "nothing with those words",
+        : names.length
+          ? "nothing on the map with those words"
+          : "nothing with those words",
     );
+    if (names.length)
+      say(
+        `names: ${names
+          .slice(0, 20)
+          .map((w) => meant([w]))
+          .join("\n       ")}${names.length > 20 ? `\n       … ${names.length - 20} more` : ""}`,
+      );
   } else if (cmd === "reply") {
     const { board } = need(),
       id = get(board, argv.shift() ?? "");
@@ -439,7 +456,9 @@ try {
                                 ? `unfold [${o.name ?? o.id}]`
                                 : o.op === "guess"
                                   ? `a guess at [${o.id}]`
-                                  : `${o.op} ${o.from} -> ${o.to}`,
+                                  : o.op === "names"
+                                    ? `names of [${o.id}]: ${[...(o.add ?? []).map((w) => "+" + w.id), ...(o.drop ?? []).map((w) => "-" + w)].join(" ")}`
+                                    : `${o.op} ${o.from} -> ${o.to}`,
               )
               .join(", ")
               .slice(0, 160)}`,

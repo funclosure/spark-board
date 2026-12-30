@@ -1,7 +1,7 @@
 // The board's tools for a Claude that has nothing else: no shell, no files, no web. mcp.ts hands them to one started on this Mac, and the
 // page itself to the one it asks when it lives in a Claude Artifact.
-import { firmness, saidOf, type Board, type Source } from "./core.ts";
-import { find, search } from "./lang.ts";
+import { firmness, saidOf, type Board, type Source, type Who } from "./core.ts";
+import { find, meant, search } from "./lang.ts";
 import { closeUp, outline } from "./read.ts";
 import type { Told } from "./told.ts";
 
@@ -23,7 +23,7 @@ export const TOOLS = [
   },
   {
     name: "find",
-    description: "Things on the board with these words.",
+    description: "Things on the board with these words, and who or what is known here by them.",
     inputSchema: { type: "object", properties: { words: S("words to look for") }, required: ["words"] },
   },
   {
@@ -93,12 +93,16 @@ export async function use(d: Desk, tool: string, a: any): Promise<{ text: string
       sure = firmness(board);
     return {
       text:
-        search(board, str("words"))
-          .slice(0, 12)
-          .map(
-            (t) => `[${t.id}] ${t.text}${t.more ? " // " + t.more : ""} (${sure.get(t.id)!.sure}${t.parent ? `, in [${t.parent}]` : ""})`,
-          )
-          .join("\n") || "nothing with those words",
+        [
+          ...search(board, str("words"))
+            .slice(0, 12)
+            .map(
+              (t) => `[${t.id}] ${t.text}${t.more ? " // " + t.more : ""} (${sure.get(t.id)!.sure}${t.parent ? `, in [${t.parent}]` : ""})`,
+            ),
+          ...whoHas(board, str("words"))
+            .slice(0, 20)
+            .map((w) => meant([w])),
+        ].join("\n") || "nothing with those words",
     };
   }
   if (tool === "write") {
@@ -121,6 +125,14 @@ export async function use(d: Desk, tool: string, a: any): Promise<{ text: string
   }
   throw new Error(`no tool called ${tool}`);
 }
+/** the names with all of these words in them, or in what is said about them */
+export const whoHas = (board: Board, words: string): Who[] => {
+  const l = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return [...board.whos.values()].filter((w) => {
+    const s = [w.id, w.name, w.more, ...(w.aka ?? [])].join(" ").toLowerCase();
+    return l.every((x) => s.includes(x));
+  });
+};
 export function named(board: Board, ref: string): string {
   const f = find(board, ref);
   if ("slip" in f) throw new Error(f.slip);

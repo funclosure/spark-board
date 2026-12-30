@@ -1,7 +1,7 @@
 // src/core.ts
 var KINDS = ["ask", "idea", "for", "against", "fact", "so", "do", "show", "note"];
 var unread = (s) => s.t !== "file" && !!s.unread;
-var empty = () => ({ things: new Map, links: [], aka: new Map, n: 0, undone: new Set, lost: [] });
+var empty = () => ({ things: new Map, links: [], aka: new Map, whos: new Map, n: 0, undone: new Set, lost: [] });
 var joins = (l, a, z) => l.from === a && l.to === z || l.from === z && l.to === a;
 function apply(b, op, e) {
   if (op.op === "undo" || op.op === "anew")
@@ -44,6 +44,7 @@ function apply(b, op, e) {
     const up = op.parent !== null && b.things.get(op.parent);
     if (up)
       b.things.set(up.id, { ...up, hand: hand(up) });
+    enlist(b, op.id, op.body);
     return true;
   }
   if (op.op === "link") {
@@ -84,6 +85,19 @@ function apply(b, op, e) {
     if (t.body?.t !== "guess" || !t.body.choices[op.n])
       return false;
     b.things.set(t.id, { ...t, guesses: { ...t.guesses, [e.by]: [...t.guesses?.[e.by] ?? [], op.n] } });
+    return true;
+  }
+  if (op.op === "names") {
+    if (t.body?.t !== "names")
+      return false;
+    const now = new Map(t.body.of.map((w) => [w.id, w]));
+    for (const w of op.add ?? [])
+      now.set(w.id, w);
+    for (const w of op.drop ?? [])
+      now.delete(w);
+    const body = { t: "names", of: [...now.values()] };
+    b.things.set(t.id, { ...t, body, n: b.n, nBy: e.by, hand: hand(t) });
+    enlist(b, t.id, body);
     return true;
   }
   if (op.op === "fold") {
@@ -168,7 +182,20 @@ function apply(b, op, e) {
       delete next.page;
   }
   b.things.set(op.id, next);
+  if (op.body)
+    enlist(b, op.id, op.body);
   return true;
+}
+function enlist(b, id, y) {
+  if (y?.t !== "names" && ![...b.whos.values()].some((w) => w.in === id))
+    return;
+  b.whos = new Map([...b.whos].filter(([, w]) => w.in !== id));
+  if (y?.t !== "names")
+    return;
+  const faces = y.of.filter((w) => w.pic).length > 2;
+  for (const w of y.of)
+    if (!b.whos.has(w.id))
+      b.whos.set(w.id, { ...w, in: id, ...faces && { faces } });
 }
 function onIt(b, id) {
   const at = sheets(b, id);
@@ -320,6 +347,61 @@ function replay(log, upTo = log.length) {
   }
   return b;
 }
+var CALLED = /(?<![A-Za-z0-9_.@/=])@([\p{L}\p{N}_-]+)/gu;
+var over = (rest) => !/^(?:[\p{Script=Latin}\p{N}_]|-[\p{L}\p{N}])/u.test(rest);
+var apart = (s, f) => s.includes("`") ? s.split(/(`[^`]*`)/).map((x, i) => i % 2 ? x : f(x)).join("") : f(s);
+function calling(b, s, put, not) {
+  if (!b.whos.size || !s.includes("@"))
+    return s;
+  return apart(s, (s) => s.replace(CALLED, (all, run) => {
+    const r = run.toLowerCase();
+    for (let n = r.length;n > 0; n--) {
+      const w = b.whos.get(r.slice(0, n));
+      if (w && over(r.slice(n)))
+        return put(w) + run.slice(n);
+    }
+    not?.(run);
+    return all;
+  }));
+}
+var plainly = (b, s) => calling(b, s, (w) => w.name);
+function whoIn(b, s) {
+  const out = new Map;
+  calling(b, s, (w) => (out.set(w.id, w), ""));
+  return [...out.values()];
+}
+function alone(b, t) {
+  const w = t.text[0] === "@" && !t.body ? whoIn(b, t.text)[0] : undefined;
+  return w && t.text.trim().toLowerCase() === "@" + w.id ? w : undefined;
+}
+var byName = new WeakMap;
+function known(b, s) {
+  if (!b.whos.size || !s.includes("@"))
+    return s;
+  let all = byName.get(b.whos);
+  if (!all) {
+    all = [...b.whos.values()].flatMap((w) => [w.name, ...w.aka ?? []].map((n) => [n.toLowerCase(), w.id]));
+    byName.set(b.whos, all.sort((x, y) => y[0].length - x[0].length));
+  }
+  return apart(s, (s) => {
+    let out = "", from = 0;
+    for (const m of s.matchAll(/(?<![A-Za-z0-9_.@/=])@(?=[\p{L}\p{N}])/gu)) {
+      const at = m.index + 1, rest = s.slice(at), hit = all.find(([n]) => rest.slice(0, n.length).toLowerCase() === n && over(rest.slice(n.length)));
+      if (!hit)
+        continue;
+      out += s.slice(from, at) + hit[1];
+      from = at + hit[0].length;
+    }
+    return out + s.slice(from);
+  });
+}
+function handle(name, had) {
+  const base = name.toLowerCase().replace(/['’.]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "name";
+  let id = base;
+  for (let k = 2;had(id); k++)
+    id = `${base}-${k}`;
+  return id;
+}
 function follow(was, now, [a, z]) {
   const o = was.split(`
 `).map((l) => l.trimEnd()), n = now.split(`
@@ -402,7 +484,7 @@ function leaves(b) {
   const kids = childrenOf(b), count = (t) => 1 + (t.page !== undefined ? 0 : kids(t.id).reduce((n, k) => n + count(k), 0)), loose = ids.get("").map((i) => b.things.get(i)).filter((t) => !t.parent && !t.pin).map((t) => ({ t, n: count(t) })), most = Math.max(0, ...loose.map((x) => x.n)), middle = loose.find((x) => x.n * 2 >= most)?.t;
   return [...ids].map(([id, l]) => ({
     id,
-    name: id ? glance(b.things.get(id)).head : middle ? glance(middle).head : "First page",
+    name: id ? plainly(b, glance(b.things.get(id)).head) : middle ? plainly(b, glance(middle).head) : "First page",
     in: id ? lineOn(b, b.things.get(id), at) : null,
     middle: id || middle?.id,
     ids: l,
@@ -489,7 +571,7 @@ var saidOf = (b, id) => {
 function sparks(b, people) {
   const kids = childrenOf(b), last = (id) => Math.max(-1, ...kids(id).map((k) => Math.max(people.includes(k.by) ? -1 : k.born, last(k.id))));
   return [...b.things.values()].flatMap((t) => [
-    ...people.includes(t.by) && !t.state && t.on !== null && heard(t, people) < t.born && last(t.id) < t.born && !kids(t.id).some((k) => people.includes(k.by) && !k.state) ? [{ id: t.id, t }] : [],
+    ...people.includes(t.by) && !t.state && t.on !== null && t.body?.t !== "names" && heard(t, people) < t.born && last(t.id) < t.born && !kids(t.id).some((k) => people.includes(k.by) && !k.state) ? [{ id: t.id, t }] : [],
     ...unheard(t, people).map((said) => ({ id: said.id, t, said }))
   ]);
 }
@@ -680,6 +762,8 @@ var TYPE = [
 ];
 var LEAD = 1.3;
 var PAD = { x: 10, y: 6 };
+var FACE = [28, 32, 38, 48, 66];
+var FACED = 9;
 var ROOM = { x: 14 };
 var MOST = { w: 1000, h: 900 };
 var pageSize = (b) => ({
@@ -748,8 +832,29 @@ function sizeOne(b, on) {
     const { w, h } = guessShape(b, on);
     return { w, h };
   }
+  if (b.t === "names") {
+    const { w, h } = namesShape(b.of);
+    return { w, h };
+  }
   const { w, h } = codeShape(b.text);
   return { w, h };
+}
+function namesShape(l) {
+  const pics = l.filter((w) => w.pic), faces = pics.length > 2 ? pics.slice(0, 9) : [], left = l.length - faces.length, em = 12.5 * 1.04;
+  if (faces.length) {
+    const words = left ? `+${left}` : "";
+    return { w: Math.ceil(faces.length * 20 + 8 + ems(words) * em + (left ? 8 : 0)), h: 28, faces, words };
+  }
+  let words = "", n = 0;
+  for (const w of l) {
+    const next = words + (n ? ", " : "") + w.name;
+    if (n && ems(next) * em > 210)
+      break;
+    words = next;
+    n++;
+  }
+  words = cut(words, 60) + (n < l.length ? `, +${l.length - n}` : "");
+  return { w: Math.ceil(ems(words) * em) + 6, h: 20, faces, words };
 }
 var CODE = { em: 7.8, line: 19.5, x: 12, y: 10 };
 function codeShape(text) {
@@ -806,8 +911,17 @@ var BROAD = /[mwMW@%—]/;
 var SIGN = /[\u2190-\u21ff\u2300-\u27bf\u2b00-\u2bff]/;
 var PICTURE = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 var JOINED = /[\u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]/u;
-var AS = { code: "", gap: "", edge: "", mark: "", talk: "", leaf: "" };
-var OWN = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35, [AS.leaf]: 0.6 };
+var AS = { code: "", gap: "", edge: "", mark: "", talk: "", leaf: "", face: "", big: "" };
+var OWN = {
+  [AS.code]: 0.55,
+  [AS.gap]: 0.27,
+  [AS.edge]: 0.3,
+  [AS.mark]: 0.85,
+  [AS.talk]: 1.35,
+  [AS.leaf]: 0.6,
+  [AS.face]: 1.4,
+  [AS.big]: 0
+};
 var letter = (c) => OWN[c] ?? (wide(c) === 2 ? 1 : JOINED.test(c) ? 0 : SIGN.test(c) ? 1 : PICTURE.test(c) ? 1.1 : NARROW.test(c) ? 0.27 : SLIM.test(c) ? 0.375 : BROAD.test(c) ? 0.84 : /[A-Z]/.test(c) ? 0.67 : /\d/.test(c) ? 0.62 : 0.555);
 var ems = (s) => {
   let k = 0;
@@ -829,9 +943,9 @@ var cut = (s, n) => {
 };
 var NAMED = 26;
 var LINKED = 40;
-var spoken = (b, s) => !/[`*[:]/.test(s) ? s : s.replace(/`([^`]+)`/g, (_, c) => AS.edge + [...c].map((x) => x === " " ? " " + AS.gap : wide(x) === 2 ? x : AS.code).join("") + AS.edge).replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1$2").replace(/\[([^\]\s]{1,32})\]/g, (all, id) => {
+var spoken = (b, s) => !/[`*[:@]/.test(s) ? s : calling(b, s, (w) => (w.pic ? AS.face : "") + w.name).replace(/`([^`]+)`/g, (_, c) => AS.edge + [...c].map((x) => x === " " ? " " + AS.gap : wide(x) === 2 ? x : AS.code).join("") + AS.edge).replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1$2").replace(/\[([^\]\s]{1,32})\]/g, (all, id) => {
   const t = b.things.get(id.toLowerCase());
-  return t ? cut(glance(t).head, NAMED) : all;
+  return t ? cut(plainly(b, glance(t).head), NAMED) : all;
 }).replace(/(^|[\s(])https:\/\/([^\s<)]+)/g, (_, a, u) => a + u.replace(/^www\./, "").slice(0, LINKED));
 function wrap(s, max, even = false) {
   if (even) {
@@ -869,7 +983,7 @@ function wrap(s, max, even = false) {
 var HEFT = [1.05, 1.025, 1.025, 1.045, 1.05];
 var sizes = new WeakMap;
 function sizeOf(b, t, tier, past = 0) {
-  const said = spoken(b, glance(t).head) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.holds !== undefined ? AS.leaf + AS.code.repeat(String(t.holds).length) : t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), least = past === 2 ? 0 : reach(b, t), as = least + (t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said);
+  const who = faceOf(b, t), said = (who ? AS.big + who.name : spoken(b, glance(t).head)) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.holds !== undefined ? AS.leaf + AS.code.repeat(String(t.holds).length) : t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), least = past === 2 ? 0 : reach(b, t), as = least + (t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said);
   if (t.away && past !== 2)
     return withAway(sizeOf(b, { ...t, away: undefined }, tier, past), t.away);
   let l = sizes.get(t);
@@ -882,16 +996,20 @@ var withAway = (s, l) => ({
   h: s.h + 19
 });
 var awayName = (l) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
+var faceOf = (b, t) => {
+  const w = t.text[0] === "@" && t.holds === undefined && !GLYPHED.has(t.kind) ? alone(b, t) : undefined;
+  return w?.pic || w?.faces ? w : undefined;
+};
 function reckon(b, t, said, tier, past, least) {
-  const k = TYPE[tier], glyph = GLYPHED.has(t.kind) ? 18 : 0, em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1), l = wrap(said, k.wide / em, true), full = past < 2 && t.body ? bodySize(t.body, b, least) : undefined, k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1, body = full && { w: full.w * k0, h: full.h * k0 };
+  const k = TYPE[tier], face = said[0] === AS.big ? FACE[tier] : 0, glyph = GLYPHED.has(t.kind) ? 18 : face && face + FACED, em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1), l = wrap(said, k.wide / em, true), full = past < 2 && t.body ? bodySize(t.body, b, least) : undefined, k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1, body = full && { w: full.w * k0, h: full.h * k0 };
   return {
     w: Math.ceil(Math.max(l.w * em + 3 + glyph, body?.w ?? 0) + PAD.x * 2),
-    h: Math.ceil(l.n * k.size * LEAD + (body ? body.h + 10 : 0) + PAD.y * 2)
+    h: Math.ceil(Math.max(l.n * k.size * LEAD, face) + (body ? body.h + 10 : 0) + PAD.y * 2)
   };
 }
 var GLYPHED = new Set(["ask", "for", "against", "so", "do"]);
 var MARKED = new Set(["ask", "do", "so"]);
-var over = (a, x, y, q, mx, my) => Math.abs(a.x + x - q.x) < (a.w + q.w) / 2 + mx && Math.abs(a.y + y - q.y) < (a.h + q.h) / 2 + my;
+var over2 = (a, x, y, q, mx, my) => Math.abs(a.x + x - q.x) < (a.w + q.w) / 2 + mx && Math.abs(a.y + y - q.y) < (a.h + q.h) / 2 + my;
 
 class Near {
   cells = new Map;
@@ -917,7 +1035,7 @@ class Near {
       for (const b of l)
         this.each(b, x, y + d * way, m, (k) => {
           for (const q of this.cells.get(k) ?? [])
-            if (over(b, x, y + d * way, q, m, m)) {
+            if (over2(b, x, y + d * way, q, m, m)) {
               d += (b.h + q.h) / 2 + m + 0.5 - (b.y + y + d * way - q.y) * way;
               more = true;
             }
@@ -926,7 +1044,7 @@ class Near {
     return d;
   }
   hit(l, x, y, m) {
-    return l.some((b) => this.each(b, x, y, m, (k) => !!this.cells.get(k)?.some((q) => over(b, x, y, q, m, m))));
+    return l.some((b) => this.each(b, x, y, m, (k) => !!this.cells.get(k)?.some((q) => over2(b, x, y, q, m, m))));
   }
 }
 var SHAPE = 1.55;
@@ -1670,8 +1788,17 @@ function painted2(text, lang, esc) {
 // web/draw.ts
 var esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var brief = (s, n) => esc(cut(s, n));
+var face = (w, far = false) => w.pic ? `<img class="face" src="${esc(places.home.file(w.pic))}" alt=""${far ? ` loading="lazy"` : ""} draggable="false">` : "";
+var faceOr = (w, far = false) => {
+  const l = w.name.split(/[\s-]+/).filter((x) => /^[\p{L}\p{N}]/u.test(x));
+  return face(w, far) || `<i class="face">${esc((l.length > 1 ? [l[0], l.at(-1)] : [l[0] ?? w.name]).map((x) => [...x][0].toUpperCase()).join(""))}</i>`;
+};
+var who = (w) => {
+  const [first, ...rest] = w.name.split(" ");
+  return `<span class="who${w.pic ? "" : " bare"}"><span>${face(w)}${esc(first)}</span>${rest.length ? " " + esc(rest.join(" ")) : ""}</span>`;
+};
 function rich(b, s) {
-  return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<i>$2</i>").replace(/\n/g, "<br>").replace(/\[([^\]\s]{1,32})\]/g, (all, id) => b.things.has(id.toLowerCase()) ? `<a data-go="${id.toLowerCase()}">${brief(glance(b.things.get(id.toLowerCase())).head, NAMED)}</a>` : all).replace(/(^|[\s(])(https:\/\/[^\s<)]+)/g, (_, a, u) => `${a}<a href="${u}" target="_blank" rel="noopener noreferrer">${u.replace(/^https:\/\/(www\.)?/, "").slice(0, LINKED)}</a>`);
+  return calling(b, esc(s), who).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<i>$2</i>").replace(/\n/g, "<br>").replace(/\[([^\]\s]{1,32})\]/g, (all, id) => b.things.has(id.toLowerCase()) ? `<a data-go="${id.toLowerCase()}">${brief(plainly(b, glance(b.things.get(id.toLowerCase())).head), NAMED)}</a>` : all).replace(/(^|[\s(])(https:\/\/[^\s<)]+)/g, (_, a, u) => `${a}<a href="${u}" target="_blank" rel="noopener noreferrer">${u.replace(/^https:\/\/(www\.)?/, "").slice(0, LINKED)}</a>`);
 }
 var full = (s) => s.t === "file" ? s.path + (s.line ? ":" + s.line : "") : s.t === "url" ? s.url : s.text;
 var GLYPH = { for: "+", against: "−", so: "→" };
@@ -1696,6 +1823,14 @@ function guess(b, t, y) {
   const { cols, rows } = guessShape(y, b), now = guessed.now.get(`${t.id} ${stamp(y)}`), n = now === undefined ? t.guesses?.[guessed.who]?.at(-1) : now ?? undefined, one = y.choices.length === 1, is = (i) => n === undefined ? "" : i === y.right ? ' class="yes"' : i === n ? ' class="no"' : "";
   return `<div class="fig guess${n === undefined ? "" : " told"}"><div class="among" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:${rows.map((h) => h + "px").join(" ")}">` + (one ? `<button data-g="0"${n === undefined ? "" : " disabled"}>Look</button>` : y.choices.map((c, i) => `<button data-g="${i}"${is(i)}${n === undefined ? "" : " disabled"} dir="auto">${rich(b, c.text)}</button>`).join("")) + `</div><p dir="auto">${n === undefined ? one ? "Think first, then look" : "What do you think?" : `${rich(b, answer(y, n))} <button data-g="-1">${one ? "Hide" : "Again"}</button>`}</p></div>`;
 }
+var cards = (b, t) => {
+  const one = alone(b, t);
+  return whoIn(b, `${t.text}
+${t.more ?? ""}`).filter((w) => w.more || w.url || w.pic).slice(0, 8).map((w) => {
+    const to = w.url?.replace(/^https?:\/\/(www\.)?/, "").split("/")[0], tag = w.url ? "a" : "div", said = [one ? "" : `<b>${esc(w.name)}</b>`, w.more ? esc(w.more) : "", to ? `<small>${esc(to)} ↗</small>` : ""];
+    return `<${tag} class="card"${w.url ? ` href="${esc(w.url)}" target="_blank" rel="noopener noreferrer"` : ""}>${face(w)}<span dir="auto">${said.filter(Boolean).join("<br>")}</span></${tag}>`;
+  }).join("");
+};
 var named = (by) => by.slice(0, 1).toUpperCase() + by.slice(1);
 function shows(b, name, t, k = 1, whole = false) {
   if (!t.body)
@@ -1713,14 +1848,20 @@ function shows(b, name, t, k = 1, whole = false) {
     return `<div class="fig">${code(y, whole)}${more}</div>`;
   if (y.t === "guess")
     return guess(b, t, y);
+  if (y.t === "names") {
+    if (whole)
+      return `<div class="roll"></div>`;
+    const { faces, words } = namesShape(y.of);
+    return `<div class="fig names">${faces.map((w) => face(w)).join("")}${words ? `<span>${esc(words)}</span>` : ""}</div>`;
+  }
   if (y.t === "image")
-    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || y.at && !whole ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(t.text)}" draggable="false"></div>`;
+    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || y.at && !whole ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
   if (y.t === "svg") {
     const now = places.home.dark?.(), { w } = bodySize(y);
-    return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+    return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(plainly(b, t.text))}" draggable="false"></picture></div>`;
   }
   const light = places.home.poster(t.id, stamp(y), false), dark = places.home.poster(t.id, stamp(y), true);
-  return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+  return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(plainly(b, t.text))}" draggable="false"></picture></div>`;
 }
 var onIt2 = (who) => `<small class="on" role="img" title="${esc(named(who))} is on it" aria-label="${esc(named(who))} is on it"><i></i><i></i><i></i></small>`;
 function thread(b, name, t, all, busy) {
@@ -1744,11 +1885,11 @@ function nodes(v) {
         html: `<div class="in" title="Opens its own page: ${says}">${v.names ? `<span class="name">${esc(t.id)} · a page</span>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head).replace(/<\/?a\b[^>]*>/g, "")}${on ? onIt2(on) : `<small class="many">${t.holds}</small>`}</span></div></div>`
       };
     }
-    const isNew = news(t), on = busy(t);
+    const isNew = news(t), on = busy(t), whose = faceOf(b, t);
     return {
       id: t.id,
-      cls: `n t${v.atlas.spots.get(t.id).tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}`,
-      html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt2(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(glance(b.things.get(t.away[0].id)).head)}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`
+      cls: `n t${v.atlas.spots.get(t.id).tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}${whose ? " faced" : ""}`,
+      html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}${whose ? faceOr(whose) : ""}<div class="x"><span class="w" dir="auto">${whose ? esc(whose.name) : rich(b, g.head)}${on ? onIt2(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(plainly(b, glance(b.things.get(t.away[0].id)).head))}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`
     };
   });
 }
@@ -1763,6 +1904,7 @@ var KEYS = [
   ["Closer, further", "+ −"],
   ["From thing to thing", "↑ ↓ ← →"],
   ["Write to it", "Enter"],
+  ["Someone the board knows by name", "@"],
   ["Open its picture or page", "Space"],
   ["Take back the last thing you did", "⌘Z"],
   ["Watch how it came about", "R"],
@@ -1784,6 +1926,173 @@ var MARKS = [
   [`<b class="row1"><i></i><i></i><i></i></b>`, "Small thoughts: tap to open"]
 ];
 var help = () => `<section class="by-key"><h2>Keys</h2>${KEYS.map(([what, k]) => `<p>${what}<span>${k.split(" ").map((x) => `<kbd>${x}</kbd>`).join("")}</span></p>`).join("")}</section>` + `<section><h2>Marks</h2>${MARKS.map(([m, what]) => `<p><em aria-hidden="true">${m}</em>${what}</p>`).join("")}<p class="sum">Blue wants your eye, green is decided.</p></section>`;
+
+// web/names.ts
+var low = (s) => s.toLowerCase();
+var fit = (w, q) => {
+  const n = low(w.name);
+  if (n.startsWith(q))
+    return 0;
+  if (n.split(/[\s-]+/).some((x) => x.startsWith(q)) || w.id.startsWith(q))
+    return 1;
+  if (w.aka?.some((x) => low(x).startsWith(q)))
+    return 2;
+  if ((q.length > 1 || q > "⺀") && [n, ...(w.aka ?? []).map(low)].some((x) => x.includes(q)))
+    return 3;
+  return q.length > 2 && w.more && low(w.more).includes(q) ? 4 : null;
+};
+var sorted = (l, q) => l.flatMap((w, i) => {
+  const k = q ? fit(w, q) : 0;
+  return k === null ? [] : [{ w, k, i }];
+}).sort((x, y) => x.k - y.k || x.i - y.i).filter((x, _, all) => x.k < 4 || all[0].k === 4).map((x) => x.w);
+var called = (b, name) => [...b.whos.values()].some((w) => [w.name, ...w.aka ?? []].some((x) => low(x) === low(name)));
+function typed(b, before) {
+  const q = before.match(/(?<![A-Za-z0-9_.@/=])@([^\s@][^\n@]{0,40}|)$/)?.[1];
+  if (q === undefined)
+    return null;
+  for (const w of b.whos.values())
+    for (const n of [w.name, w.id, ...w.aka ?? []])
+      if (q.length > n.length && low(q).startsWith(low(n)) && !/^[\p{L}\p{N}-]/u.test(q.slice(n.length)))
+        return null;
+  return q;
+}
+function picker(d) {
+  const box = document.createElement("div");
+  box.id = "whos";
+  box.hidden = true;
+  box.setAttribute("role", "listbox");
+  box.setAttribute("aria-label", "Names on this board");
+  document.body.append(box);
+  let at = null, from = 0, is = [], n = -1;
+  const hide = () => {
+    box.hidden = true;
+    at?.removeAttribute("aria-expanded");
+    at = null;
+  }, light = () => [...box.children].forEach((e, i) => (e.classList.toggle("at", i === n), i === n && e.scrollIntoView({ block: "nearest" }))), place = (f) => {
+    const r = f.closest("#spark, .say").getBoundingClientRect(), v = window.visualViewport, top = v?.offsetTop ?? 0, end = top + (v?.height ?? innerHeight), room = Math.max(end - r.bottom, r.top - top) - 14;
+    box.style.width = r.width + "px";
+    box.style.left = r.left + "px";
+    box.style.maxHeight = Math.max(90, Math.min(292, room)) + "px";
+    const h = box.offsetHeight;
+    box.style.top = (end - r.bottom - 14 >= h || end - r.bottom >= r.top - top ? r.bottom + 6 : r.top - h - 6) + "px";
+  }, show = (f) => {
+    const b = d.board(), caret = f.selectionStart, q = caret === f.selectionEnd ? typed(b, f.value.slice(0, caret)) : null;
+    if (q === null)
+      return hide();
+    const used = new Set([...b.things.values()].flatMap((t) => whoIn(b, t.text).map((w) => w.id))), all = [...b.whos.values()].filter((w) => b.things.get(b.aka.get(w.in) ?? w.in)?.state !== "dropped"), l = sorted([...all.filter((w) => used.has(w.id)), ...all.filter((w) => !used.has(w.id))], low(q.trim())).slice(0, 7), add = q.trim().replace(/[.,;:!?，。！？]+$/, ""), to = d.people().includes(low(add.split(/\s/)[0])) && !called(b, add), may = add.length > 1 && add.split(/\s+/).length < 4 && !to && !called(b, add);
+    is = [...l, ...may ? [add] : []];
+    if (!is.length)
+      return hide();
+    at = f;
+    from = caret - q.length - 1;
+    n = l.length && !to ? 0 : -1;
+    box.innerHTML = is.map((w) => typeof w === "string" ? `<button type="button" role="option" class="add"><i>+</i><span><b>Add “${esc(w)}”</b> <small>to this board's names</small></span></button>` : `<button type="button" role="option">${faceOr(w)}<span><b>${esc(w.name)}</b>${w.more ? ` <small>${esc(w.more)}</small>` : ""}</span></button>`).join("");
+    box.hidden = false;
+    f.setAttribute("aria-expanded", "true");
+    place(f);
+    light();
+  }, take = async (i) => {
+    const w = is[i], f = at;
+    if (!f || w === undefined)
+      return;
+    const name = typeof w === "string" ? w : w.name, after = f.value.slice(f.selectionStart);
+    f.setRangeText(`@${name}${/^\s/.test(after) ? "" : " "}`, from, f.selectionStart, "end");
+    hide();
+    f.focus();
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+    if (typeof w !== "string")
+      return;
+    const leaf = d.leaf(), err = await d.post("name", { add: w, ...leaf && { leaf } });
+    if (err)
+      d.say(err);
+  };
+  box.addEventListener("pointerdown", (e) => e.preventDefault());
+  box.addEventListener("click", (e) => void take([...box.children].indexOf(e.target.closest("button"))));
+  return (f) => {
+    let composing = false;
+    f.addEventListener("compositionstart", () => composing = true);
+    f.addEventListener("compositionend", () => setTimeout(() => (composing = false, show(f))));
+    f.addEventListener("input", () => show(f));
+    f.addEventListener("click", () => show(f));
+    f.addEventListener("blur", () => at === f && hide());
+    f.addEventListener("keydown", (e) => {
+      if (at !== f || box.hidden || composing || e.isComposing || e.keyCode === 229)
+        return;
+      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+      if (step)
+        n = n < 0 ? step > 0 ? 0 : is.length - 1 : (n + step + is.length) % is.length;
+      else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && n >= 0)
+        take(n);
+      else if (e.key === "Escape")
+        hide();
+      else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End")
+        return hide();
+      else
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      light();
+    });
+  };
+}
+var sought = { of: "", q: "" };
+function roll(el, t, d) {
+  if (t.body?.t !== "names")
+    return;
+  if (sought.of !== t.id)
+    Object.assign(sought, { of: t.id, q: "" });
+  const l = t.body.of, k = `${t.id} ${stamp(t.body)} ${d.still()}`;
+  if (el.dataset.k === k)
+    return;
+  el.dataset.k = k;
+  let f = el.querySelector("input"), rows = el.querySelector("div");
+  if (!f || !rows) {
+    f = document.createElement("input");
+    f.placeholder = "Find a name, or add one";
+    f.setAttribute("aria-label", f.placeholder);
+    f.dir = "auto";
+    f.autocomplete = "off";
+    rows = document.createElement("div");
+    el.append(f, rows);
+  }
+  const input = f, list = rows;
+  input.value = sought.q;
+  const draw = () => {
+    const q = input.value.trim(), found = sorted(l, low(q)), may = q.length > 1 && !d.still() && !called(d.board(), q.split(/\s\/\/\s|\s\|\s/)[0].trim());
+    sought.q = input.value;
+    list.innerHTML = found.map((w) => `<p>${faceOr(w, true)}<span dir="auto">${w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">${esc(w.name)}</a>` : `<b>${esc(w.name)}</b>`}${w.more ? `<small>${esc(w.more)}</small>` : ""}</span>${d.still() ? "" : `<button data-off="${esc(w.id)}" title="Take off the list" aria-label="Take ${esc(w.name)} off the list">×</button>`}</p>`).join("") + (may ? `<button class="add"><i>+</i><span><b>Add “${esc(q)}”</b></span></button>` : "");
+    list.classList.toggle("none", !found.length);
+  }, add = async () => {
+    const q = input.value.trim();
+    input.value = sought.q = "";
+    const err = await d.post("name", { id: t.id, add: q });
+    if (!err)
+      return;
+    input.value = sought.q = q;
+    draw();
+    d.say(err);
+  };
+  input.oninput = draw;
+  input.onkeydown = (e) => {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229)
+      return;
+    e.preventDefault();
+    if (list.classList.contains("none") && list.querySelector(".add"))
+      add();
+  };
+  list.onclick = async (e) => {
+    const b = e.target.closest("button");
+    if (!b)
+      return;
+    if (b.classList.contains("add")) {
+      await add();
+      return input.focus();
+    }
+    const err = await d.post("name", { id: t.id, drop: b.dataset.off });
+    d.say(err || `${l.find((w) => w.id === b.dataset.off)?.name} is off the list`);
+  };
+  draw();
+}
 
 // src/lang.ts
 var VERBS = [
@@ -1816,6 +2125,9 @@ var SHUT = {
   image: () => null
 };
 function nameFor(b, text) {
+  const who = alone(b, { text });
+  if (who && who.id.length <= 32 && !b.things.has(who.id) && !b.aka.has(who.id))
+    return who.id;
   const bare = text.replace(/`[^`]*`|https?:\S+|\[[^\]]*\]/g, " "), all = new Map;
   for (const t of b.things.values())
     for (const w of wordsOf(t))
@@ -1835,15 +2147,15 @@ function nameFor(b, text) {
   return base + k;
 }
 var split = (s) => [...seg.segment(s.toLowerCase())].filter((x) => x.isWordLike).map((x) => x.segment.replace(/['’].*$/, "").replace(/[^\p{L}\p{N}_-]/gu, "")).filter(Boolean);
-var known = new WeakMap;
+var known2 = new WeakMap;
 var wordsOf = (t) => {
-  let w = known.get(t);
+  let w = known2.get(t);
   if (!w)
-    known.set(t, w = new Set(split(t.text)));
+    known2.set(t, w = new Set(split(t.text)));
   return w;
 };
 function find(b, ref) {
-  const r = ref.trim().replace(/^[[“"]+|[\]”".]+$/g, "").toLowerCase();
+  const r = ref.trim().replace(/^[[“"]+|[\]”".]+$/g, "").replace(/^@/, "").toLowerCase();
   if (r && b.things.has(r))
     return { id: r };
   if (b.aka.has(r))
@@ -1908,6 +2220,7 @@ function compile(b, text, who, hooks, under) {
       slip(i, `[${id}] is behind [${into}] already`);
   };
   const later = [];
+  const strangers = [];
   if (under) {
     const f = find(b, under);
     if ("slip" in f) {
@@ -1941,6 +2254,14 @@ function compile(b, text, who, hooks, under) {
         slip(from, "a figure needs a line above it to belong to: show What it is");
         continue;
       }
+      if (fence[2].toLowerCase() === "names") {
+        const l = namesOf(b, last, inner, hooks);
+        for (const s of l.slips)
+          slip(from, s);
+        if (l.change ? l.of.length + l.drop.length : l.of.length)
+          act(l.change ? { op: "names", id: last, ...l.of.length && { add: l.of }, ...l.drop.length && { drop: l.drop } } : { op: "set", id: last, body: { t: "names", of: l.of } }, last);
+        continue;
+      }
       const body = bodyOf(fence[2].toLowerCase(), inner, fence[3] ? { w: +fence[3], h: +fence[4] } : undefined);
       if ("slip" in body)
         slip(from, body.slip);
@@ -1954,19 +2275,21 @@ function compile(b, text, who, hooks, under) {
       continue;
     }
     let to, lines0;
-    const over = stack.findLast((s) => s.indent < indent), code = hooks.plain ? undefined : codeOf(b, over ? over.id : ctx), line = (code ? raw.trim().replace(LINED, (_, a, z, rest) => (lines0 = [+a, +(z ?? a)], rest)) : raw.trim()).replace(/^(?:[-•]|#{1,6})\s+/, "").replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
+    const over = stack.findLast((s) => s.indent < indent), code = hooks.plain ? undefined : codeOf(b, over ? over.id : ctx), line = known(b, (code ? raw.trim().replace(LINED, (_, a, z, rest) => (lines0 = [+a, +(z ?? a)], rest)) : raw.trim()).replace(/^(?:[-•]|#{1,6})\s+/, "").replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
       if (!hooks.people?.includes(n.toLowerCase()))
         return all;
       to = n.toLowerCase();
       return a;
-    }).replace(/ {2,}/g, " ").trim().replace(/^((?:!{1,3}\s+|!{0,3}\[[^\]\s]{1,32}\]\s+){1,3})([a-z]+)(!{0,3})(:?\s+\S[\s\S]*)$/, (all, before, word, lift, rest) => {
+    })).replace(/ {2,}/g, " ").trim().replace(/^((?:!{1,3}\s+|!{0,3}\[[^\]\s]{1,32}\]\s+){1,3})([a-z]+)(!{0,3})(:?\s+\S[\s\S]*)$/, (all, before, word, lift, rest) => {
       const l = word + rest, ids = before.match(/\[[^\]\s]+\]/g) ?? [], up = before.replace(/\[[^\]\s]+\]/g, "").match(/!+/)?.[0] ?? "";
       return (word === "try" || isKind(word)) && ids.length < 2 && !(ids[0] && b.things.has(ids[0].slice(1, -1).toLowerCase())) && !sentence(b, l, l.match(SHAPED), !ids.length && !!hooks.strict) ? `${word}${up || lift}${ids[0] ? " " + ids[0] : ""}${rest.replace(/^:/, "")}` : all;
-    }), m = line.match(SHAPED), first = m?.[1].toLowerCase() ?? "", known = (first === "try" || isKind(first)) && !!m[3]?.trim() && !sentence(b, line, m, !!hooks.strict) || !lines0 && VERBS.includes(first) && (hooks.strict || reads(b, first, m[3] ?? "", /^[A-Z]/.test(m[1]), indent > 0 && !!stack.length));
+    }), m = line.match(SHAPED), first = m?.[1].toLowerCase() ?? "", known2 = (first === "try" || isKind(first)) && !!m[3]?.trim() && !sentence(b, line, m, !!hooks.strict) || !lines0 && VERBS.includes(first) && (hooks.strict || reads(b, first, m[3] ?? "", /^[A-Z]/.test(m[1]), indent > 0 && !!stack.length));
+    if (!hooks.plain && line.includes("@"))
+      calling({ ...b, whos: ANYONE }, line, String, (run) => !hooks.people?.includes(run.toLowerCase()) && strangers.push({ i, run }));
     const bang = line.match(/^(!{1,3})\s*/);
-    let verb = hooks.plain ? "note" : known ? first === "try" ? "show" : first : /[?？]$/.test(halves(line.split(/\s\|\s/)[0])[0]) ? "ask" : "idea";
-    let lift = hooks.plain ? 0 : known ? m[2].length : bang?.[1].length ?? 0;
-    let rest = (hooks.plain ? line : known ? m[3] ?? "" : line.slice(bang?.[0].length ?? 0)).trim();
+    let verb = hooks.plain ? "note" : known2 ? first === "try" ? "show" : first : /[?？]$/.test(halves(line.split(/\s\|\s/)[0])[0]) ? "ask" : "idea";
+    let lift = hooks.plain ? 0 : known2 ? m[2].length : bang?.[1].length ?? 0;
+    let rest = (hooks.plain ? line : known2 ? m[3] ?? "" : line.slice(bang?.[0].length ?? 0)).trim();
     while (stack.length && stack.at(-1).indent >= indent)
       stack.pop();
     if (isKind(verb)) {
@@ -2352,6 +2675,12 @@ function compile(b, text, who, hooks, under) {
     }
     act({ op: "set", id, state: verb === "drop" ? "dropped" : verb === "reopen" ? "" : "settled", why }, id);
   }
+  if (b.whos.size)
+    for (const { i, run } of strangers)
+      calling(b, "@" + run, String, () => {
+        const near = [...b.whos.keys()].filter((k) => close(k, run.toLowerCase())).slice(0, 3), list = [...b.whos.values()].map((w) => b.aka.get(w.in) ?? w.in)[0];
+        slip(i, `this board knows no @${run}${near.length ? `; did you mean ${near.map((k) => "@" + k).join(" or ")}?` : `. To add a name: edit ${list}: and under it a fence \`\`\`names with + ${run.replaceAll("-", " ")}`}`);
+      });
   for (const { i, id: first, ref } of later) {
     const id = b.aka.get(first) ?? first, f = find(b, ref), was = b.things.get(id)?.rests;
     if (!was)
@@ -2370,6 +2699,53 @@ function compile(b, text, who, hooks, under) {
     }
   }
   return out;
+}
+var ANYONE = new Map([["", { id: "", name: "", in: "" }]]);
+function nameLine(l, hooks) {
+  const own = l.match(/^\[([\p{L}\p{N}_-]{1,60})\]\s*/u), parts = l.slice(own?.[0].length ?? 0).split(/\s+\|\s+/), [name, more] = halves(parts[0].trim().replace(/^@/, "")), who = { name: name.replace(/\s+/g, " ").slice(0, 80), ...more && { more } };
+  let slip;
+  if (!name)
+    return null;
+  for (const p of parts.slice(1).map((x) => x.trim()).filter(Boolean)) {
+    if (/^https?:\/\/\S+$/.test(p))
+      who.url = p;
+    else if (/\.(?:png|jpe?g|webp|gif)$/i.test(p)) {
+      const y = hooks.image(p);
+      if (y?.t === "image")
+        who.pic = y.file;
+      else
+        slip = `no picture at ${p}, so ${who.name} has none`;
+    } else
+      (who.aka ??= []).push(p.slice(0, 80));
+  }
+  return { ...own && { id: own[1].toLowerCase() }, who, slip };
+}
+function namesOf(b, id, inner, hooks) {
+  const y = b.things.get(id).body, old = y?.t === "names" ? y.of : [], lines = inner.split(`
+`).map((l) => l.trim()).filter(Boolean), bare = (l) => l.replace(/^[-+−•]\s+/, ""), is = (s) => {
+    const n = s.trim().replace(/^[@[]|\]$/g, "").toLowerCase();
+    return old.find((w) => w.id === n) ?? old.find((w) => [w.name, ...w.aka ?? []].some((x) => x.toLowerCase() === n));
+  }, change = old.length > 0 && (lines.some((l) => /^\+\s/.test(l)) || lines.every((l) => /^[-−]\s/.test(l) && !!is(bare(l)))), of = new Map, drop = [], slips = [];
+  for (const l of lines) {
+    if (change && /^[-−]\s/.test(l)) {
+      const w = is(bare(l));
+      if (w)
+        drop.push(w.id);
+      else
+        slips.push(`nobody on this list is called "${bare(l).slice(0, 40)}"`);
+      continue;
+    }
+    const n = nameLine(bare(l), hooks);
+    if (!n)
+      continue;
+    if (n.slip)
+      slips.push(n.slip);
+    const had = n.id && is(n.id) || is(n.who.name), at = had?.id ?? handle(n.id ?? n.who.name, (x) => of.has(x) || old.some((w) => w.id === x) || !!hooks.people?.includes(x) || (b.whos.get(x)?.in ?? id) !== id);
+    of.set(at, { ...had, ...of.get(at), ...n.who, id: at });
+  }
+  if (!of.size && !drop.length)
+    slips.push("one name to a line: Ada Lovelace // who that is | ada.jpg | https://…");
+  return { change, of: [...of.values()], drop, slips };
 }
 function remark(b, ref) {
   const id = ref.trim().replace(/^\[|\]$/g, "").toLowerCase();
@@ -2446,7 +2822,7 @@ var halves = (s) => {
 function search(b, q) {
   const p = q.toLowerCase().trim(), w = p.split(/\s+/).filter(Boolean), hay = [...b.things.values()].map((t) => ({
     t,
-    s: `${t.id} ${t.text} ${t.more ?? ""} ${t.src.map((s) => srcText(s)).join(" ")} ${t.why}`.toLowerCase()
+    s: `${t.id} ${t.text} ${plainly(b, t.text)} ${t.more ?? ""} ${t.src.map((s) => srcText(s)).join(" ")} ${t.why}`.toLowerCase()
   }));
   const all = hay.filter((x) => w.every((y) => x.s.includes(y)));
   if (all.length)
@@ -2536,7 +2912,7 @@ var bodyText = (t) => {
   const y = t.body;
   if (!y)
     return "";
-  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {picture ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : y.t === "guess" ? ` {guess${Object.entries(t.guesses ?? {}).map(([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`).join("")}}` : ` {${y.lang || "text"}, ${y.text.split(`
+  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {picture ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : y.t === "guess" ? ` {guess${Object.entries(t.guesses ?? {}).map(([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`).join("")}}` : y.t === "names" ? ` {${y.of.length} ${y.of.length === 1 ? "name" : "names"}}` : ` {${y.lang || "text"}, ${y.text.split(`
 `).length} lines}`;
 };
 var srcShort = (s) => s.t === "file" ? s.path.split("/").at(-1) + (s.line ? ":" + s.line : "") : srcText(s);
@@ -2548,7 +2924,9 @@ function lineOf(t, o = {}) {
   ].filter(() => !o.brief).map((x) => " | " + x).join("");
   return `${t.lines ? atLines(t.lines) + ": " : ""}${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? o.brief ? " //…" : " // " + t.more : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
-function bodyLines(y, code = true) {
+var nameText = (w, all = true) => `[${w.id}] ${w.name}${w.more ? " // " + w.more : ""}${[...w.aka ?? [], ...all ? [w.pic, w.url] : []].filter(Boolean).map((x) => " | " + x).join("")}`;
+var meant = (l) => l.map((w) => `@${w.id} is ${w.name}${w.more ? ", " + w.more : ""}${w.url ? ` (${w.url})` : ""}`).join("; ");
+function bodyLines(y, code = true, whole = true) {
   if (y.t === "table")
     return ["```table", ...y.rows.map((r) => r.join(" | ")), "```"];
   if (y.t === "bars")
@@ -2564,6 +2942,15 @@ function bodyLines(y, code = true) {
   if (y.t === "code")
     return ["```" + y.lang, ...y.text.split(`
 `), "```"];
+  if (y.t === "names") {
+    const some = whole || y.of.length <= 40 ? y.of : y.of.slice(0, 12);
+    return [
+      "```names",
+      ...some.map((w) => nameText(w, code)),
+      ...some === y.of ? [] : [`… and ${y.of.length - some.length} more`],
+      "```"
+    ];
+  }
   return [];
 }
 
@@ -2622,7 +3009,7 @@ function outline(b, o = {}) {
       return void out.push(pad + line(t, true));
     out.push(pad + line(t));
     if (o.bodies && t.body)
-      out.push(...bodyLines(t.body, o.code).map((l) => pad + "  " + l));
+      out.push(...bodyLines(t.body, o.code, o.code || o.at === t.id).map((l) => pad + "  " + l));
     const left = [];
     for (const k of kids(t.id))
       keep.has(k.id) || k.page !== undefined && !o.only ? show(k, d + 1) : left.push(k, ...under(k.id).filter((x) => at.get(x.id) === at.get(k.id)));
@@ -2700,7 +3087,12 @@ function thread2(t, o = {}) {
   const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)] : [];
 }
-var spark = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} ${onLines(t, said)}[${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}${onPage(b, t)}`;
+var spark = (b, { id, t, said }) => {
+  const who = whoIn(b, `${t.text} ${said?.text ?? ""}`);
+  return sparkLine(b, { id, t, said }) + (who.length ? `
+  (${meant(who)})` : "");
+};
+var sparkLine = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} ${onLines(t, said)}[${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}${onPage(b, t)}`;
 var onLines = (t, said) => {
   const at = said.lines && linesIn(t, said.lines);
   return at ? `${atLines(at.lines)} (${at.text.length > 90 ? at.text.slice(0, 90) + "…" : at.text}) of ` : "";
@@ -2743,6 +3135,7 @@ How lines work ("write")
 - A first word can give a line a shape: ask (or end with ?), so (a conclusion), for / against, fact, do (a next step), note. Without one it's a thought. A line that starts with ! stands out more.
 - These change what is there, one to a line: settle name: why · edit name: new words // the rest · say name: words · fold name: what stands now (all that hangs from it goes behind it) · fold one, two into name: what stands now · done name · reopen name · raise name · lower name · move name under other
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
+- A board may know people, places or terms by name (they are listed below when it does). "@ada-lovelace" in a line means her, and shows her name and face; use the @ wherever you name one of them. A line with nothing but "@ada-lovelace" stands for her on the map, and is called ada-lovelace. For a map of people or terms: one such line for each, once, grouped under what they share, then a link for each tie that says something, with what it was in a few words: "link alan-kay -> douglas-engelbart: saw his demo". Someone who isn't known yet can be put on the list: "edit people:" (the list's own name) and under it a fence \`\`\`names with lines that begin with + , "+ Grace Hopper // built the first compiler"; - takes one off.
 - A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
 - Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code (\`\`\`js, \`\`\`py).
@@ -2794,12 +3187,23 @@ The spark:
 ${all.map((s) => spark(board, s)).join(`
 `)}
 
-Up close${t.parent && !talk ? ", with where it was dropped" : ""}:
+${known3(board, all)}Up close${t.parent && !talk ? ", with where it was dropped" : ""}:
 ${closeUp(board, talk ? t.id : t.parent ?? t.id, undefined, people)}${picturesOf(board, all).map((p) => `
 
 [${p.id}] shows a picture: ${attached ? "it is attached" : "read it before you answer, to see it"}.`).join("")}
 
 ${talk ? `Take it up. It was said beside [${t.id}].` : `Take it up, near [${t.id}].`}`;
+}
+function known3(board, all) {
+  const l = [...board.whos.values()];
+  if (!l.length)
+    return "";
+  const near = new Set(all.flatMap((s) => whoIn(board, `${s.t.text} ${s.said?.text ?? ""}`).map((w) => w.id))), lists = [...new Set(l.map((w) => w.in))].map((i) => board.aka.get(i) ?? i), few = l.length <= 40;
+  return `Known here by name (in ${lists.map((i) => `[${i}]`).join(", ")}); "find" says who someone is:
+${l.slice(0, 600).map((w) => `@${w.id}${(few || near.has(w.id)) && w.more ? ` (${w.more})` : ""}`).join(few ? `
+` : " ")}${l.length > 600 ? ` … and ${l.length - 600} more: "find" them` : ""}
+
+`;
 }
 function picturesOf(board, all) {
   const t = all[0].t;
@@ -2829,10 +3233,10 @@ var one = (board, v) => {
   const i = str(v, 80);
   return !i ? null : board.things.has(i) ? i : board.aka.get(i) ?? null;
 };
-var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess"];
+var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess", "name"];
 function move(board, what, b, picture) {
   if (what === "spark") {
-    const body = b?.picture ? picture(b.picture) : null, text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
+    const body = b?.picture ? picture(b.picture) : null, text = known(board, str(b?.text, 8000) ?? "") || (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
     if (!text)
       throw new No(typeof b?.text === "string" && b.text.trim() ? `That's too long: ${b.text.length.toLocaleString("en")} letters, and a thought can hold 8,000.` : "a spark needs words");
     if (b?.picture && !body)
@@ -2880,6 +3284,28 @@ function move(board, what, b, picture) {
     return { ops: [{ op: "add", id, kind: "idea", text, parent: null, page: true, on: null }], back: { id } };
   }
   const id = one(board, b?.id);
+  if (what === "name") {
+    const lists = [...board.things.values()].filter((t) => t.body?.t === "names" && t.state !== "dropped"), list = id ? lists.find((t) => t.id === id) : lists.sort((x, y) => x.n - y.n).at(-1);
+    if (typeof b?.drop === "string") {
+      if (list?.body?.t !== "names" || !list.body.of.some((w) => w.id === b.drop))
+        throw new No("that name is no longer on the list", 409);
+      return ok({ op: "names", id: list.id, drop: [b.drop] });
+    }
+    const n = str(b?.add, 300) && nameLine(b.add.trim().replace(/\s*\n\s*/g, " "), SHUT);
+    if (!n)
+      throw new No("which name?");
+    const same = (w) => [w.name, ...w.aka ?? []].some((x) => x.toLowerCase() === n.who.name.toLowerCase());
+    if ([...board.whos.values()].some(same))
+      throw new No(`“${n.who.name}” is on the list already`, 409);
+    const who = { ...n.who, id: handle(n.id ?? n.who.name, (x) => board.whos.has(x)) };
+    if (list)
+      return ok({ op: "names", id: list.id, add: [who] });
+    let as = "names";
+    for (let k = 2;board.things.has(as) || board.aka.has(as); k++)
+      as = `names-${k}`;
+    const leaf = b?.leaf ? one(board, b.leaf) : null;
+    return ok({ op: "add", id: as, kind: "idea", text: "Names", parent: null, body: { t: "names", of: [who] }, ...leaf && { on: leaf } });
+  }
   if (what === "page") {
     if (!id || typeof b?.page !== "boolean")
       throw new No("which one?");
@@ -2937,7 +3363,8 @@ var list = (v, of) => Array.isArray(v) && v.every(of);
 var may = (v, f) => v === undefined || f(v);
 var pin = (v) => !!v && num2(v.x) && num2(v.y);
 var source = (s) => s?.t === "url" ? text(s.url) && /^https?:\/\//.test(s.url) : s?.t === "said" ? text(s.text) : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num2);
-var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "guess" ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right] : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
+var who2 = (w) => text(w?.id) && /^[\p{L}\p{N}_-]+$/u.test(w.id) && text(w.name) && may(w.more, text) && may(w.aka, (v) => list(v, text)) && may(w.pic, text) && may(w.url, (v) => text(v) && /^https?:\/\//.test(v));
+var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "guess" ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right] : y?.t === "names" ? list(y.of, who2) : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
 var words3 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lines, span) && may(o.lift, num2) && may(o.to, text) && may(o.why, text) && may(o.page, (v) => typeof v === "boolean") && may(o.on, (v) => v === null || text(v));
 var kind = (v) => KINDS.includes(v);
 var SOUND = {
@@ -2947,6 +3374,7 @@ var SOUND = {
   unlink: (o) => text(o.from) && text(o.to),
   merge: (o) => text(o.id) && text(o.into) && may(o.why, text),
   guess: (o) => text(o.id) && Number.isInteger(o.n),
+  names: (o) => text(o.id) && may(o.add, (v) => list(v, who2)) && may(o.drop, (v) => list(v, text)),
   say: (o) => text(o.id) && text(o.name) && text(o.text) && words3(o),
   fold: (o) => text(o.id) && text(o.into),
   unfold: (o) => text(o.id) && may(o.name, text),
@@ -2976,6 +3404,13 @@ function became(id, ops, before, after, rank) {
     say.push("shows something new");
   if (o.to)
     say.push(`for ${o.to}`);
+  for (const x of ops)
+    if (x.op === "names" && x.id === id && t.body?.t === "names")
+      say.push([
+        x.add?.length && `${plural(x.add.length, "name")} put on it`,
+        x.drop?.length && `${x.drop.length} taken off`,
+        `${t.body.of.length} in all`
+      ].filter(Boolean).join(", "));
   for (const x of ops)
     if (x.op === "merge" && x.into === id)
       say.push(`took in [${x.id}]${x.why ? ": " + x.why : ""}`);
@@ -3085,7 +3520,7 @@ var TOOLS = [
   },
   {
     name: "find",
-    description: "Things on the board with these words.",
+    description: "Things on the board with these words, and who or what is known here by them.",
     inputSchema: { type: "object", properties: { words: S("words to look for") }, required: ["words"] }
   },
   {
@@ -3133,7 +3568,10 @@ async function use(d, tool, a) {
   if (tool === "find") {
     const board = d.board(), sure = firmness(board);
     return {
-      text: search(board, str("words")).slice(0, 12).map((t) => `[${t.id}] ${t.text}${t.more ? " // " + t.more : ""} (${sure.get(t.id).sure}${t.parent ? `, in [${t.parent}]` : ""})`).join(`
+      text: [
+        ...search(board, str("words")).slice(0, 12).map((t) => `[${t.id}] ${t.text}${t.more ? " // " + t.more : ""} (${sure.get(t.id).sure}${t.parent ? `, in [${t.parent}]` : ""})`),
+        ...whoHas(board, str("words")).slice(0, 20).map((w) => meant([w]))
+      ].join(`
 `) || "nothing with those words"
     };
   }
@@ -3158,6 +3596,13 @@ ${ticks}`, a.near || undefined);
   }
   throw new Error(`no tool called ${tool}`);
 }
+var whoHas = (board, words) => {
+  const l = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return [...board.whos.values()].filter((w) => {
+    const s = [w.id, w.name, w.more, ...w.aka ?? []].join(" ").toLowerCase();
+    return l.every((x) => s.includes(x));
+  });
+};
 function named2(board, ref) {
   const f = find(board, ref);
   if ("slip" in f)
@@ -3389,9 +3834,9 @@ var ears = "";
 var gone = false;
 var got = new Map;
 var board = () => now ??= replay(log);
-var sorted = () => [...got.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+var sorted2 = () => [...got.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
 function pass() {
-  const next = sorted(), grew = next.length >= log.length && log.every((e, i) => e.id === next[i].id), more = next.slice(log.length);
+  const next = sorted2(), grew = next.length >= log.length && log.every((e, i) => e.id === next[i].id), more = next.slice(log.length);
   if (opened && grew && !more.length)
     return;
   log = next;
@@ -4427,7 +4872,7 @@ function place(fly = false, now = false) {
     world.classList.remove("moving");
     thin2();
   }, 130);
-  if (performance.now() - sorted2 > 110)
+  if (performance.now() - sorted3 > 110)
     thin2();
 }
 var carry2 = () => {
@@ -4435,7 +4880,7 @@ var carry2 = () => {
   dots();
 };
 var resting = 0;
-var sorted2 = 0;
+var sorted3 = 0;
 var said3 = new Map;
 var put2 = (k, v) => {
   if (said3.get(k) !== v) {
@@ -4465,11 +4910,11 @@ var CENTRE = [
   [-1, 0]
 ];
 function thin2() {
-  sorted2 = performance.now();
+  sorted3 = performance.now();
   const far = cam.z < 0.5, k = [0, 1, 2, 3, 4].map(grow);
   if (body2.classList.contains("far") !== far) {
     body2.classList.toggle("far", far);
-    if (sel || over2)
+    if (sel || over3)
       setTimeout(stir);
   }
   body2.classList.toggle("small", k[0] > 1.001);
@@ -4799,7 +5244,7 @@ function measure() {
           add(r);
       }
     }
-    for (const g of el.querySelectorAll(":scope>.g"))
+    for (const g of el.querySelectorAll(":scope>.g,:scope>.face"))
       add(g.getBoundingClientRect());
     if (q[2] < q[0])
       continue;
@@ -4848,6 +5293,17 @@ function curve(a, b, way) {
       return flat ? [q(x1, x1 + s * c, x2 - s * c, x2), q(y1, y1, y2, y2)] : [q(x1, x1, x2, x2), q(y1, y1 + s * c, y2 - s * c, y2)];
     },
     tip: flat ? `M${f(x2 - s * 7)},${f(y2 - 5)}L${f(x2)},${f(y2)}L${f(x2 - s * 7)},${f(y2 + 5)}` : `M${f(x2 - 5)},${f(y2 - s * 7)}L${f(x2)},${f(y2)}L${f(x2 + 5)},${f(y2 - s * 7)}`
+  };
+}
+function arc(a, b, d, out) {
+  const x1 = a.x + d * a.w / 2, x2 = b.x + d * b.w / 2, X = (out - (x1 + x2) / 8) / 0.75, f = (n) => n.toFixed(1);
+  return {
+    d: `M${f(x1)},${f(a.y)}C${f(X)},${f(a.y)} ${f(X)},${f(b.y)} ${f(x2)},${f(b.y)}`,
+    at: (k) => {
+      const m = 1 - k, [p, q] = [m * m * (m + 3 * k), k * k * (k + 3 * m)];
+      return [m * m * m * x1 + 3 * m * k * X + k * k * k * x2, p * a.y + q * b.y];
+    },
+    tip: `M${f(x2 + d * 7)},${f(b.y - 5)}L${f(x2)},${f(b.y)}L${f(x2 + d * 7)},${f(b.y + 5)}`
   };
 }
 function limb(p, k, P, K) {
@@ -4905,8 +5361,8 @@ var only = null;
 function wire() {
   measure();
   const boxes = [...atlas.spots].filter(([, q]) => !q.in), clear = (a, z, i, j) => {
-    let best = { c: curve(a, z), n: 0 };
-    const x0 = Math.min(a.x - a.w / 2, z.x - z.w / 2), x1 = Math.max(a.x + a.w / 2, z.x + z.w / 2), y0 = Math.min(a.y - a.h / 2, z.y - z.h / 2), y1 = Math.max(a.y + a.h / 2, z.y + z.h / 2), near = boxes.filter(([id, q]) => id !== i && id !== j && q.x + q.w / 2 > x0 && q.x - q.w / 2 < x1 && q.y + q.h / 2 > y0 && q.y - q.h / 2 < y1), through = (c) => near.filter(([, q]) => {
+    let best = { c: curve(a, z), n: 0, round: 0 };
+    const x0 = Math.min(a.x - a.w / 2, z.x - z.w / 2), x1 = Math.max(a.x + a.w / 2, z.x + z.w / 2), y0 = Math.min(a.y - a.h / 2, z.y - z.h / 2), y1 = Math.max(a.y + a.h / 2, z.y + z.h / 2), near = boxes.filter(([id, q]) => id !== i && id !== j && q.x + q.w / 2 > x0 && q.x - q.w / 2 < x1 && q.y + q.h / 2 > y0 && q.y - q.h / 2 < y1), through = (c, l = near) => l.filter(([, q]) => {
       for (let k = 1;k < 24; k++) {
         const [x, y] = c.at(k / 24);
         if (Math.abs(x - q.x) < q.w / 2 - 3 && Math.abs(y - q.y) < q.h / 2 - 3)
@@ -4920,17 +5376,29 @@ function wire() {
         break;
       const c = curve(a, z, way), n = through(c);
       if (n < best.n)
-        best = { c, n };
+        best = { c, n, round: 0 };
+    }
+    const d = a.dir;
+    if (best.n && d && z.dir === d && Math.abs(d * (a.x - z.x) - (a.w - z.w) / 2) < 30) {
+      const l = boxes.filter(([id, q]) => id !== i && id !== j && q.y + q.h / 2 > y0 && q.y - q.h / 2 < y1), edge = Math.max(...[a, z, ...near.map(([, q]) => q)].map((q) => d * q.x + q.w / 2));
+      for (const far of [14, 34, 60, 90]) {
+        const c = arc(a, z, d, d * (edge + far));
+        if (!through(c, l))
+          return { c, n: 0, round: d };
+      }
     }
     return best;
   };
-  const label = (word, at, hot) => {
+  const label = (word, on, hot, round) => {
     if (!word)
       return "";
-    const w = word.length * 6.6 + 8, k = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].find((q) => !over(at(q)[0], at(q)[1], w));
+    const w = word.length * 6.6 + 8, at = (k) => [on(k)[0] + round * (w / 2 + 2), on(k)[1]], k = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].find((q) => !over(at(q)[0], at(q)[1], w));
     if (k === undefined && !hot)
       return "";
     const [x, y] = at(k ?? 0.5);
+    if (k === undefined && over(x, y, w, PAD.x - 6, PAD.y))
+      return "";
+    words.push({ x, y, w });
     return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}">${esc(word)}</text>`;
   };
   let limbs = "", tied = "";
@@ -4944,15 +5412,16 @@ function wire() {
     limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || sel === from && s.aim === undefined ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
     ways.push(d);
   }
-  const over = (x, y, w) => boxes.some(([, q]) => Math.abs(q.x - x) < q.w / 2 + w / 2 - 6 && Math.abs(q.y - y) < q.h / 2 + 7);
-  for (const l of ties(board2)) {
+  const words = [], over = (x, y, w, dx = 0, dy = 0) => words.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < 16) || boxes.some(([, q]) => Math.abs(q.x - x) < q.w / 2 + w / 2 - 6 - dx && Math.abs(q.y - y) < q.h / 2 + 7 - dy);
+  const looked = (l) => +(sel === l.a || sel === l.z), all = [...ties(board2)].sort((x, y) => looked(y) - looked(x)), one = !!all.length && !!looked(all[0]);
+  for (const l of all) {
     const end = (id) => fan.at.has(id) ? id : atlas.spots.get(id)?.in ?? id, [i, j] = [end(l.a), end(l.z)], a = spotOf(i), z = spotOf(j);
     if (!a || !z || i === j || only && !(only.has(l.a) && only.has(l.z)))
       continue;
-    const hot = sel === l.a || sel === l.z, { c, n } = clear(close2(i, a), close2(j, z), i, j);
+    const hot = sel === l.a || sel === l.z, { c, n, round } = clear(close2(i, a), close2(j, z), i, j);
     if (n && !hot && !still)
       continue;
-    tied += `<g class="${l.rests ? "rests" : ""}${hot ? " hot" : ""}"><path d="${c.d}"/>${l.way ? `<path class="tip" d="${c.tip}"/>` : ""}${label(l.word, c.at, hot)}</g>`;
+    tied += `<g class="${l.rests ? "rests" : ""}${hot ? " hot" : ""}"><path d="${c.d}"/>${l.way ? `<path class="tip" d="${c.tip}"/>` : ""}${n || !hot && (one || round) ? "" : label(l.word, c.at, hot, round)}</g>`;
   }
   ground2.ways = ways.flatMap((d) => trace(d));
   $("#limbs").innerHTML = limbs;
@@ -5096,13 +5565,13 @@ function figure2(at, live = false) {
   at.append(f);
 }
 var using = null;
-var over2 = null;
+var over3 = null;
 var overT = 0;
 function stir() {
   const looks = !still && !watching && !idle && upTo === null && !calm.matches && !body2.classList.contains("far");
   for (const at of things.querySelectorAll("[data-fig]")) {
     const id = at.dataset.fig, used = using === id, live = at.classList.contains("live");
-    if (!used && !(looks && (sel === id || over2 === id))) {
+    if (!used && !(looks && (sel === id || over3 === id))) {
       if (live)
         asleep(at);
       continue;
@@ -5150,7 +5619,7 @@ function use2(at, x, y) {
 function frame(id, live) {
   const f = document.createElement("iframe");
   f.setAttribute("sandbox", live ? "allow-scripts" : "allow-same-origin");
-  f.title = board2.things.get(id)?.text ?? "Page";
+  f.title = plainly(board2, board2.things.get(id)?.text ?? "Page");
   f.tabIndex = live ? 0 : -1;
   home.fill(f, id, board2.things.get(id)?.n ?? 0, live);
   if (live)
@@ -5168,7 +5637,7 @@ function openBig(id, back = false, from) {
     history.pushState({ leaf, big: id }, "");
   if (imageOf(id))
     return look(id, 0, from);
-  big.querySelector("b").textContent = board2.things.get(id)?.text ?? "";
+  big.querySelector("b").textContent = plainly(board2, board2.things.get(id)?.text ?? "");
   big.querySelector("div").replaceChildren(frame(id, true));
   big.hidden = false;
 }
@@ -5210,9 +5679,14 @@ var imageOf = (ref) => {
   const [id, said] = ref.split("#"), t = board2.things.get(id), s = said ? t?.talk.find((x) => x.id === said) : t;
   if (s?.body?.t === "svg") {
     const y = s.body;
-    return { w: y.w * 3, h: y.h * 3, src: sketch(y, home.dark?.() ?? matchMedia("(prefers-color-scheme:dark)").matches), words: s.text };
+    return {
+      w: y.w * 3,
+      h: y.h * 3,
+      src: sketch(y, home.dark?.() ?? matchMedia("(prefers-color-scheme:dark)").matches),
+      words: plainly(board2, s.text)
+    };
   }
-  return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: s.text } : null;
+  return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board2, s.text) } : null;
 };
 var pictured = () => [...board2.things.values()].filter((t) => (t.body?.t === "image" || t.body?.t === "svg") && atlas.spots.has(t.id)).map((t) => t.id);
 function look(id, by = 0, from) {
@@ -5335,7 +5809,7 @@ var leafList = $("#leaves");
 var leafNew = leafList.querySelector("input");
 function tellPages() {
   pages = leaves(board2);
-  const p = pages.find((x) => x.id === leaf), l = calling();
+  const p = pages.find((x) => x.id === leaf), l = calling2();
   pageBar.hidden = !board2.things.size || still;
   leafButton.firstElementChild.textContent = p?.name ?? "";
   pageBar.classList.toggle("one", pages.length < 2);
@@ -5347,7 +5821,7 @@ function tellPages() {
   if (!leafList.hidden)
     fillPages();
 }
-function calling() {
+function calling2() {
   const out = new Map(pages.map((p) => [p.id, { yours: 0, fresh: 0 }]));
   if (pages.length < 2 || upTo !== null)
     return out;
@@ -5359,7 +5833,7 @@ function calling() {
   return out;
 }
 function fillPages() {
-  const l = calling(), rows = [], add = (p, deep) => {
+  const l = calling2(), rows = [], add = (p, deep) => {
     if (rows.some((r) => r.p === p))
       return;
     rows.push({ p, deep });
@@ -5554,7 +6028,7 @@ function detail(err = "") {
   }
   const holds = [...board2.things.values()].filter((x) => x.rests.includes(t.id)), at = sheets(board2), go = (x) => {
     const on = at.get(x.id);
-    return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
+    return `<dd><a data-go="${esc(x.id)}">${brief(plainly(board2, glance(x).head), 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
   }, page = t.body?.t === "html", lines = line2?.of === t.id ? linesIn(t, line2.lines) : linesOf(board2, t), tied = ties(board2).filter((l) => !l.rests && (l.a === t.id || l.z === t.id)).map((l) => ({ x: board2.things.get(l.a === t.id ? l.z : l.a), word: l.word }));
   const large = page || (t.body?.t === "image" || t.body?.t === "svg") && atlas.land.get(t.id)?.past !== 2, act = (does, name, what) => `<button role="menuitem" ${does}><b>${name}</b>${what}</button>`;
   const busy = on.get(t.id) ?? t.talk.map((s) => on.get(s.id)).find(Boolean), mineToSay = asked(board2).some((x) => x.id === t.id && x.to === people2[0]), kind = {
@@ -5568,8 +6042,11 @@ function detail(err = "") {
     show: page ? "To try" : "Figure",
     note: "Note"
   }[t.kind];
-  const low = about2.scrollHeight - about2.scrollTop - about2.clientHeight < 30;
-  same(about2, `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${rich(board2, t.text)}</p>${t.more ? `<p dir="auto">${rich(board2, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body, reach(board2, t)).left) ? shows(board2, name2, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board2, t.why)}</dd>` : ""}` + (t.src.length ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}` : "") + (t.rests.length ? `<dt>Rests on</dt>${t.rests.map((r) => board2.things.get(r)).filter(Boolean).map((x) => go(x)).join("")}` : "") + (holds.length ? `<dt>Holds up</dt>${holds.map(go).join("")}` : "") + (tied.length ? `<dt>Tied to</dt>${tied.map((l) => go(l.x) + (l.word ? `<dd>${esc(l.word)}</dd>` : "")).join("")}` : "") + `</dl>${thread(board2, name2, t, earlier === t.id, upTo === null ? busy : undefined)}`);
+  const one = alone(board2, t), low = about2.scrollHeight - about2.scrollTop - about2.clientHeight < 30;
+  same(about2, `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${one ? esc(one.name) : rich(board2, t.text)}</p>${cards(board2, t)}${t.more ? `<p dir="auto">${rich(board2, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || t.body.t === "names" || start(t.body, reach(board2, t)).left) ? shows(board2, name2, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board2, t.why)}</dd>` : ""}` + (t.src.length ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}` : "") + (t.rests.length ? `<dt>Rests on</dt>${t.rests.map((r) => board2.things.get(r)).filter(Boolean).map((x) => go(x)).join("")}` : "") + (holds.length ? `<dt>Holds up</dt>${holds.map(go).join("")}` : "") + (tied.length ? `<dt>Tied to</dt>${tied.map((l) => go(l.x) + (l.word ? `<dd>${esc(l.word)}</dd>` : "")).join("")}` : "") + `</dl>${thread(board2, name2, t, earlier === t.id, upTo === null ? busy : undefined)}`);
+  const names = about2.querySelector(".roll");
+  if (names)
+    roll(names, t, desk);
   const said = t.talk.at(-1)?.id ?? "";
   if (!other && (said !== lastSaid || low && !!busy !== lastBusy))
     about2.scrollTop = about2.scrollHeight;
@@ -5665,7 +6142,7 @@ async function give(key, f) {
   } else if (sel === to)
     field.focus();
   else
-    say(`The picture is kept with “${atlas.board.things.get(to).text.slice(0, 40)}”`);
+    say(`The picture is kept with “${plainly(board2, atlas.board.things.get(to).text).slice(0, 40)}”`);
 }
 function giveBack(id, text, pic, err) {
   const to = id && nowAt(id), here = to === "" ? words4.value : sel === to && panel.dataset.of === to ? field.value : drafts.get(to) ?? "", back = [text, here].filter((x) => x.trim()).join(`
@@ -5777,6 +6254,19 @@ async function post(what, data) {
     return "The board can't be reached. Your words are still here.";
   }
 }
+var desk = {
+  board: () => board2,
+  post,
+  leaf: () => leaf,
+  people: () => [...people2, "you", "claude"],
+  say,
+  still: () => upTo !== null
+};
+{
+  const at = picker(desk);
+  at(field);
+  at(document.querySelector("#spark textarea"));
+}
 async function send() {
   const id = sel, text = field.value, [pic, ...rest] = pictures2.get(id ?? "") ?? [];
   if (!id || !text.trim() && !pic)
@@ -5857,7 +6347,7 @@ panel.addEventListener("click", async (e) => {
       if (err)
         detail(err);
     } else if (more === "page") {
-      const id = sel, name = glance(board2.things.get(id)).head;
+      const id = sel, name = plainly(board2, glance(board2.things.get(id)).head);
       arriving = id;
       const err = await post("page", { id, page: true });
       if (err) {
@@ -6191,11 +6681,11 @@ function pointedAt(row, id) {
       wire();
     }, row ? 120 : 320);
   clearTimeout(overT);
-  if (id !== over2)
+  if (id !== over3)
     overT = window.setTimeout(() => {
       if (down.size || linking)
         return;
-      over2 = id;
+      over3 = id;
       stir();
     }, id ? 140 : 260);
 }
@@ -6665,8 +7155,8 @@ function search2() {
     note: "note"
   })[t.kind];
   const at = sheets(board2);
-  const things = [...board2.things.values()].filter((t) => !w.length || ok(t.id + " " + t.text)).sort((a, b) => (atlas.land.get(b.id)?.up ?? 0) - (atlas.land.get(a.id)?.up ?? 0)).slice(0, 30).map((t) => ({
-    text: t.text,
+  const things = [...board2.things.values()].filter((t) => !w.length || ok(t.id + " " + plainly(board2, t.text))).sort((a, b) => (atlas.land.get(b.id)?.up ?? 0) - (atlas.land.get(a.id)?.up ?? 0)).slice(0, 30).map((t) => ({
+    text: plainly(board2, t.text),
     side: [
       t.page !== undefined ? "page" : side(t),
       at.get(t.id) !== leaf && at.get(t.id) !== t.id && `on ${cut(pageName(at.get(t.id)), 24)}`
@@ -6782,7 +7272,7 @@ function grew(news) {
     own2 = board2.aka.get(own2) ?? null;
   const e = news.filter((x) => !people2.includes(x.by)).at(-1), back = e?.ops.flatMap((o) => o.op === "say" && board2.things.get(o.id)?.talk.some((s) => people2.includes(s.by)) ? [o] : []).at(-1);
   if (e && back && sel !== back.id)
-    offer(`${named(e.by)}: ${back.text.length > 90 ? back.text.slice(0, 88).trimEnd() + "…" : back.text}`, () => {
+    offer(`${named(e.by)}: ${cut(plainly(board2, back.text), 90)}`, () => {
       goTo(back.id);
       about2.scrollTop = about2.scrollHeight;
     });

@@ -46,6 +46,17 @@ function became(id: string, ops: Op[], before: Board, after: Board, rank: (b: Bo
   if (o.text !== undefined || o.more !== undefined) say.push("new words");
   if (o.body) say.push("shows something new");
   if (o.to) say.push(`for ${o.to}`);
+  for (const x of ops)
+    if (x.op === "names" && x.id === id && t.body?.t === "names")
+      say.push(
+        [
+          x.add?.length && `${plural(x.add.length, "name")} put on it`,
+          x.drop?.length && `${x.drop.length} taken off`,
+          `${t.body.of.length} in all`,
+        ]
+          .filter(Boolean)
+          .join(", "),
+      );
   for (const x of ops) if (x.op === "merge" && x.into === id) say.push(`took in [${x.id}]${x.why ? ": " + x.why : ""}`);
   const gone = ops.flatMap((x) => (x.op === "fold" && x.into === id ? [`[${x.id}]`] : []));
   if (gone.length) say.push(`${gone.slice(0, 8).join(" ")}${gone.length > 8 ? " …" : ""} went behind it`);

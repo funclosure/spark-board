@@ -1351,6 +1351,102 @@ for (const [engine, launch] of engines)
       },
     );
 
+    test.concurrent("@ finds a name while they type, Enter takes it, and one who isn't there is put on the list", async () => {
+      const b = engine + "-names";
+      write(
+        b,
+        "[people] People\n  ```names\n  Ada Lovelace // wrote the first program\n  Alan Turing | 圖靈\n  Ted Nelson\n  Robin Milner\n  ```\n[a] @alan-turing",
+        me,
+      );
+      const p = await open(b),
+        f = p.locator("#spark textarea"),
+        shown = () => p.locator("#whos:not([hidden]) button b").allTextContents();
+      expect(await p.textContent('[data-id="a"] .w')).toBe("Alan Turing");
+      await p.keyboard.press("c");
+      await f.waitFor();
+      await p.keyboard.type("mail a@l and @l");
+      expect(await shown()).toEqual(["Ada Lovelace"]);
+      await p.keyboard.press("Enter");
+      expect([await f.inputValue(), await shown()]).toEqual(["mail a@l and @Ada Lovelace ", []]);
+      await p.keyboard.type("or @圖");
+      await p.keyboard.press("Tab");
+      // (whoever is written to with an @ is no name of a list: nobody else is taken for them, and Enter sends)
+      await p.keyboard.type("? @robin");
+      expect(await p.locator("#whos:not([hidden]) .at, #whos:not([hidden]) .add").count()).toBe(0);
+      await p.keyboard.type(" and @Mary Jackson");
+      expect(await shown()).toEqual(["Add “Mary Jackson”"]);
+      await p.keyboard.press("ArrowDown");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => (window as any).board.board.whos.has("mary-jackson"));
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => [...(window as any).board.board.things.values()].some((t: any) => t.by === "robin"));
+      expect(on(b).find((t) => t.by === "robin")!.text).toBe("mail a@l and @ada-lovelace or @alan-turing ? @robin and @mary-jackson");
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("ties inside a column go around the outside, and say what they are when one of their ends is chosen", async () => {
+      const b = engine + "-arcs";
+      write(
+        b,
+        `[m] The middle\n  [g] A group\n${[1, 2, 3, 4, 5].map((i) => `    [p${i}] Person number ${i}`).join("\n")}\nlink p1 -> p4: taught him\nlink p1 -> p5: wrote to her\nlink p2 -> p5: read it all`,
+        me,
+      );
+      const p = await open(b),
+        words = () => p.locator("#ties text").allTextContents(),
+        // (whether a tie runs over the words of a thing it has nothing to do with)
+        crossed = () =>
+          p.evaluate(() => {
+            const l = [...document.querySelectorAll<HTMLElement>("#things .n")].map((n) => ({
+              id: n.dataset.id!,
+              r: n.querySelector(".w")!.getBoundingClientRect(),
+            }));
+            return [...document.querySelectorAll<SVGPathElement>("#ties g > path:first-child")].map((d) => {
+              const m = d.getScreenCTM()!,
+                n = d.getTotalLength(),
+                on = new Set<string>();
+              for (let k = 0.05; k < 0.96; k += 0.01) {
+                const q = d.getPointAtLength(n * k).matrixTransform(m);
+                for (const { id, r } of l) if (q.x > r.left && q.x < r.right && q.y > r.top && q.y < r.bottom) on.add(id);
+              }
+              return [...on];
+            });
+          });
+      expect(await crossed()).toEqual([[], [], []]);
+      expect(await words()).toEqual([]);
+      await p.click('[data-id="p1"] .w');
+      await p.waitForFunction(() => document.querySelectorAll("#ties text").length === 2);
+      expect((await words()).sort()).toEqual(["taught him", "wrote to her"]);
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("the list opens whole: a name is found, put on and taken off, and what they look for stays", async () => {
+      const b = engine + "-list";
+      write(b, "[people] People\n  ```names\n  Ada Lovelace // wrote the first program\n  Alan Turing\n  ```", me);
+      const p = await open(b, engine === "webkit"),
+        rows = () => p.locator("#panel .roll p b, #panel .roll p a").allTextContents(),
+        has = () => (load(b).board.things.get("people")!.body as any).of.map((x: any) => x.id);
+      await p.click('[data-id="people"] .w');
+      const f = p.locator("#panel .roll input");
+      await f.fill("program");
+      expect(await rows()).toEqual(["Ada Lovelace"]);
+      await f.fill("Grace Hopper // made a compiler");
+      expect(await rows()).toEqual([]);
+      await f.press("Enter");
+      await p.waitForFunction(() => document.querySelectorAll("#panel .roll p").length === 3);
+      expect(has()).toEqual(["ada-lovelace", "alan-turing", "grace-hopper"]);
+      await f.fill("ala");
+      write(b, "edit people:\n  ```names\n  + Alan Kay\n  ```", me);
+      await p.waitForFunction(() => document.querySelectorAll("#panel .roll p").length === 2);
+      expect(await rows()).toEqual(["Alan Turing", "Alan Kay"]);
+      await p.locator('#panel .roll [data-off="alan-turing"]').click();
+      await p.waitForFunction(() => document.querySelectorAll("#panel .roll p").length === 1);
+      expect(has()).toEqual(["ada-lovelace", "grace-hopper", "alan-kay"]);
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
     test.concurrent("the menu stays as it is under a finger, and keeps what was chosen, when the other boards come in", async () => {
       const b = engine + "-menu",
         others = [engine + "-menu-one", engine + "-menu-two"];

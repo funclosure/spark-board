@@ -21,8 +21,9 @@ import {
   type Source,
   type Spark,
   type Thing,
+  whoIn,
 } from "./core.ts";
-import { bodyLines, lineOf, srcText } from "./lang.ts";
+import { bodyLines, lineOf, meant, srcText } from "./lang.ts";
 import { ground, ties } from "./salience.ts";
 
 const tieLine = (l: { a: string; z: string; word: string; way: boolean }) =>
@@ -108,7 +109,7 @@ export function outline(
     const pad = "  ".repeat(d);
     if (d && t.page !== undefined) return void out.push(pad + line(t, true));
     out.push(pad + line(t));
-    if (o.bodies && t.body) out.push(...bodyLines(t.body, o.code).map((l) => pad + "  " + l));
+    if (o.bodies && t.body) out.push(...bodyLines(t.body, o.code, o.code || o.at === t.id).map((l) => pad + "  " + l));
     const left: Thing[] = [];
     // (a page is told of wherever its line stands, also when there are no words to spare for what is on it)
     for (const k of kids(t.id))
@@ -383,7 +384,11 @@ export function standing(
  * Something a person put down, and where: what an agent needs to take it up. Their words stand in quotes and after what they are about:
  * "my neighbour, Noor" under a question is its answer, and was once read as the name of someone who had said something.
  */
-export const spark = (b: Board, { id, t, said }: Spark) =>
+export const spark = (b: Board, { id, t, said }: Spark) => {
+  const who = whoIn(b, `${t.text} ${said?.text ?? ""}`);
+  return sparkLine(b, { id, t, said }) + (who.length ? `\n  (${meant(who)})` : "");
+};
+const sparkLine = (b: Board, { id, t, said }: Spark) =>
   said
     ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} ${onLines(t, said)}[${t.id}] “${t.text}”, says: “${said.text}”   [${id}]`
     : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent)!.text}` : ", on its own"}${onPage(b, t)}`;

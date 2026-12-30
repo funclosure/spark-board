@@ -1,6 +1,6 @@
 // What a Claude is told that takes up a spark, or tidies a board: the same words for the one started on this Mac (answer.ts) and for the
 // one the page asks when it lives in a Claude Artifact.
-import { type Board, type Spark, sparks } from "./core.ts";
+import { type Board, type Spark, sparks, whoIn } from "./core.ts";
 import { closeUp, outline, spark } from "./read.ts";
 
 /** how a drawing is made, for whoever makes one */
@@ -38,6 +38,7 @@ How lines work ("write")
 - A first word can give a line a shape: ask (or end with ?), so (a conclusion), for / against, fact, do (a next step), note. Without one it's a thought. A line that starts with ! stands out more.
 - These change what is there, one to a line: settle name: why · edit name: new words // the rest · say name: words · fold name: what stands now (all that hangs from it goes behind it) · fold one, two into name: what stands now · done name · reopen name · raise name · lower name · move name under other
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
+- A board may know people, places or terms by name (they are listed below when it does). "@ada-lovelace" in a line means her, and shows her name and face; use the @ wherever you name one of them. A line with nothing but "@ada-lovelace" stands for her on the map, and is called ada-lovelace. For a map of people or terms: one such line for each, once, grouped under what they share, then a link for each tie that says something, with what it was in a few words: "link alan-kay -> douglas-engelbart: saw his demo". Someone who isn't known yet can be put on the list: "edit people:" (the list's own name) and under it a fence \`\`\`names with lines that begin with + , "+ Grace Hopper // built the first compiler"; - takes one off.
 - A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
 - Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code (\`\`\`js, \`\`\`py).
@@ -95,12 +96,24 @@ export function toAnswer(
 ): string {
   const t = all[0].t,
     talk = all.some((s) => s.said);
-  return `The board is called "${name}". What stands out on it, highest first:\n\n${outline(board, { max: 500, people }).text}\n\nThe spark:\n${all.map((s) => spark(board, s)).join("\n")}\n\nUp close${t.parent && !talk ? ", with where it was dropped" : ""}:\n${closeUp(board, talk ? t.id : (t.parent ?? t.id), undefined, people)}${picturesOf(
+  return `The board is called "${name}". What stands out on it, highest first:\n\n${outline(board, { max: 500, people }).text}\n\nThe spark:\n${all.map((s) => spark(board, s)).join("\n")}\n\n${known(board, all)}Up close${t.parent && !talk ? ", with where it was dropped" : ""}:\n${closeUp(board, talk ? t.id : (t.parent ?? t.id), undefined, people)}${picturesOf(
     board,
     all,
   )
     .map((p) => `\n\n[${p.id}] shows a picture: ${attached ? "it is attached" : "read it before you answer, to see it"}.`)
     .join("")}\n\n${talk ? `Take it up. It was said beside [${t.id}].` : `Take it up, near [${t.id}].`}`;
+}
+/** the names this board knows: all of them by what stands after the @, and who they are where that is short, or where they were just named */
+function known(board: Board, all: Spark[]): string {
+  const l = [...board.whos.values()];
+  if (!l.length) return "";
+  const near = new Set(all.flatMap((s) => whoIn(board, `${s.t.text} ${s.said?.text ?? ""}`).map((w) => w.id))),
+    lists = [...new Set(l.map((w) => w.in))].map((i) => board.aka.get(i) ?? i),
+    few = l.length <= 40;
+  return `Known here by name (in ${lists.map((i) => `[${i}]`).join(", ")}); "find" says who someone is:\n${l
+    .slice(0, 600)
+    .map((w) => `@${w.id}${(few || near.has(w.id)) && w.more ? ` (${w.more})` : ""}`)
+    .join(few ? "\n" : " ")}${l.length > 600 ? ` … and ${l.length - 600} more: "find" them` : ""}\n\n`;
 }
 /** the pictures that belong to a spark: those that came with the words, and what the thing itself shows */
 export function picturesOf(board: Board, all: Spark[]): { id: string; file: string }[] {

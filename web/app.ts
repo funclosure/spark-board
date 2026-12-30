@@ -1,6 +1,7 @@
 // The page: watch the board grow, look closer, say something about any part of it.
 import {
   ago,
+  alone,
   asked as putTo,
   atLines,
   glance,
@@ -8,6 +9,7 @@ import {
   lineOn,
   linesIn,
   linesOf,
+  plainly,
   replay,
   sheets,
   stamp,
@@ -21,8 +23,9 @@ import {
 } from "../src/core.ts";
 import { Atlas, chart, cut, LEAD, PAD, reach, sizeOf, start, TYPE, undoneIn, type Spot } from "../src/map.ts";
 import { ties } from "../src/salience.ts";
-import { brief, esc, full, guessed, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
+import { brief, cards, esc, full, guessed, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
 import { help } from "./help.ts";
+import { picker, roll, type Desk } from "./names.ts";
 import { home, type Heard } from "./home.ts";
 import { Ground, trace, type Hill } from "./land.ts";
 import { viewer } from "./viewer.ts";
@@ -627,7 +630,7 @@ function measure() {
         for (const r of range.getClientRects()) add(r);
       }
     }
-    for (const g of el.querySelectorAll(":scope>.g")) add(g.getBoundingClientRect());
+    for (const g of el.querySelectorAll(":scope>.g,:scope>.face")) add(g.getBoundingClientRect());
     if (q[2] < q[0]) continue;
     const top = el.offsetTop;
     got.push([el, q, w, el.offsetHeight]);
@@ -691,6 +694,22 @@ function curve(a: Spot, b: Spot, way?: 0 | 1 | 2 | 3): { d: string; at: (k: numb
     tip: flat
       ? `M${f(x2 - s * 7)},${f(y2 - 5)}L${f(x2)},${f(y2)}L${f(x2 - s * 7)},${f(y2 + 5)}`
       : `M${f(x2 - 5)},${f(y2 - s * 7)}L${f(x2)},${f(y2)}L${f(x2 + 5)},${f(y2 - s * 7)}`,
+  };
+}
+/** from one thing of a column to another, around the outside of those between them: `out` is how far */
+function arc(a: Spot, b: Spot, d: number, out: number): ReturnType<typeof curve> {
+  const x1 = a.x + (d * a.w) / 2,
+    x2 = b.x + (d * b.w) / 2,
+    X = (out - (x1 + x2) / 8) / 0.75,
+    f = (n: number) => n.toFixed(1);
+  return {
+    d: `M${f(x1)},${f(a.y)}C${f(X)},${f(a.y)} ${f(X)},${f(b.y)} ${f(x2)},${f(b.y)}`,
+    at: (k) => {
+      const m = 1 - k,
+        [p, q] = [m * m * (m + 3 * k), k * k * (k + 3 * m)];
+      return [m * m * m * x1 + 3 * m * k * X + k * k * k * x2, p * a.y + q * b.y];
+    },
+    tip: `M${f(x2 + d * 7)},${f(b.y - 5)}L${f(x2)},${f(b.y)}L${f(x2 + d * 7)},${f(b.y + 5)}`,
   };
 }
 /**
@@ -769,7 +788,7 @@ function wire() {
   const boxes = [...atlas.spots].filter(([, q]) => !q.in),
     /** the way from one to the other that runs through the least of the others */
     clear = (a: Spot, z: Spot, i: string, j: string) => {
-      let best = { c: curve(a, z), n: 0 };
+      let best = { c: curve(a, z), n: 0, round: 0 };
       const x0 = Math.min(a.x - a.w / 2, z.x - z.w / 2),
         x1 = Math.max(a.x + a.w / 2, z.x + z.w / 2),
         y0 = Math.min(a.y - a.h / 2, z.y - z.h / 2),
@@ -777,8 +796,8 @@ function wire() {
         near = boxes.filter(
           ([id, q]) => id !== i && id !== j && q.x + q.w / 2 > x0 && q.x - q.w / 2 < x1 && q.y + q.h / 2 > y0 && q.y - q.h / 2 < y1,
         ),
-        through = (c: ReturnType<typeof curve>) =>
-          near.filter(([, q]) => {
+        through = (c: ReturnType<typeof curve>, l = near) =>
+          l.filter(([, q]) => {
             for (let k = 1; k < 24; k++) {
               const [x, y] = c.at(k / 24);
               if (Math.abs(x - q.x) < q.w / 2 - 3 && Math.abs(y - q.y) < q.h / 2 - 3) return true;
@@ -790,16 +809,31 @@ function wire() {
         if (!best.n) break;
         const c = curve(a, z, way),
           n = through(c);
-        if (n < best.n) best = { c, n };
+        if (n < best.n) best = { c, n, round: 0 };
+      }
+      // (two that hang in one column: around the outside, as far as it takes)
+      const d = a.dir;
+      if (best.n && d && z.dir === d && Math.abs(d * (a.x - z.x) - (a.w - z.w) / 2) < 30) {
+        const l = boxes.filter(([id, q]) => id !== i && id !== j && q.y + q.h / 2 > y0 && q.y - q.h / 2 < y1),
+          edge = Math.max(...[a, z, ...near.map(([, q]) => q)].map((q) => d * q.x + q.w / 2));
+        for (const far of [14, 34, 60, 90]) {
+          const c = arc(a, z, d, d * (edge + far));
+          if (!through(c, l)) return { c, n: 0, round: d };
+        }
       }
       return best;
     };
-  const label = (word: string, at: (k: number) => [number, number], hot: boolean) => {
+  const label = (word: string, on: (k: number) => [number, number], hot: boolean, round: number) => {
     if (!word) return "";
     const w = word.length * 6.6 + 8,
+      // (around a column the words stand beside the line, on its free side)
+      at = (k: number): [number, number] => [on(k)[0] + round * (w / 2 + 2), on(k)[1]],
       k = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].find((q) => !over(at(q)[0], at(q)[1], w));
     if (k === undefined && !hot) return "";
     const [x, y] = at(k ?? 0.5);
+    // (between two that stand close there may still be room for it; behind their words it says nothing, and the panel has it)
+    if (k === undefined && over(x, y, w, PAD.x - 6, PAD.y)) return "";
+    words.push({ x, y, w });
     return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}">${esc(word)}</text>`;
   };
   let limbs = "",
@@ -823,9 +857,17 @@ function wire() {
     limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || (sel === from && s.aim === undefined) ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
     ways.push(d);
   }
-  const over = (x: number, y: number, w: number) =>
-    boxes.some(([, q]) => Math.abs(q.x - x) < q.w / 2 + w / 2 - 6 && Math.abs(q.y - y) < q.h / 2 + 7);
-  for (const l of ties(board)) {
+  // (nor does one word lie on another)
+  const words: { x: number; y: number; w: number }[] = [],
+    over = (x: number, y: number, w: number, dx = 0, dy = 0) =>
+      words.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < 16) ||
+      boxes.some(([, q]) => Math.abs(q.x - x) < q.w / 2 + w / 2 - 6 - dx && Math.abs(q.y - y) < q.h / 2 + 7 - dy);
+  // (those of what is chosen find a place for their words first)
+  const looked = (l: { a: string; z: string }) => +(sel === l.a || sel === l.z),
+    all = [...ties(board)].sort((x, y) => looked(y) - looked(x)),
+    // (with something chosen that is tied, only its own ties say what they are; and those around a column, close together, only then)
+    one = !!all.length && !!looked(all[0]);
+  for (const l of all) {
     // (one that is gathered is tied by its dot's thing, unless it's open)
     const end = (id: string) => (fan.at.has(id) ? id : (atlas.spots.get(id)?.in ?? id)),
       [i, j] = [end(l.a), end(l.z)],
@@ -833,10 +875,10 @@ function wire() {
       z = spotOf(j);
     if (!a || !z || i === j || (only && !(only.has(l.a) && only.has(l.z)))) continue;
     const hot = sel === l.a || sel === l.z,
-      { c, n } = clear(close(i, a), close(j, z), i, j);
-    // (one that would run through something else shows when either end is looked at)
+      { c, n, round } = clear(close(i, a), close(j, z), i, j);
+    // (one that would run through something else shows when either end is looked at, and without its word: that would stand between two others)
     if (n && !hot && !still) continue;
-    tied += `<g class="${l.rests ? "rests" : ""}${hot ? " hot" : ""}"><path d="${c.d}"/>${l.way ? `<path class="tip" d="${c.tip}"/>` : ""}${label(l.word, c.at, hot)}</g>`;
+    tied += `<g class="${l.rests ? "rests" : ""}${hot ? " hot" : ""}"><path d="${c.d}"/>${l.way ? `<path class="tip" d="${c.tip}"/>` : ""}${n || (!hot && (one || round)) ? "" : label(l.word, c.at, hot, round)}</g>`;
   }
   ground.ways = ways.flatMap((d) => trace(d));
   $("#limbs").innerHTML = limbs;
@@ -1068,7 +1110,7 @@ function use(at: HTMLElement, x: number, y: number) {
 function frame(id: string, live: boolean) {
   const f = document.createElement("iframe");
   f.setAttribute("sandbox", live ? "allow-scripts" : "allow-same-origin");
-  f.title = board.things.get(id)?.text ?? "Page";
+  f.title = plainly(board, board.things.get(id)?.text ?? "Page");
   f.tabIndex = live ? 0 : -1;
   home.fill(f, id, board.things.get(id)?.n ?? 0, live);
   if (live) f.inert = typing();
@@ -1084,7 +1126,7 @@ const pending = new Set<HTMLIFrameElement>(),
 function openBig(id: string, back = false, from?: Element | null) {
   if (!back) history.pushState({ leaf, big: id }, "");
   if (imageOf(id)) return look(id, 0, from);
-  big.querySelector("b")!.textContent = board.things.get(id)?.text ?? "";
+  big.querySelector("b")!.textContent = plainly(board, board.things.get(id)?.text ?? "");
   big.querySelector("div")!.replaceChildren(frame(id, true));
   big.hidden = false;
 }
@@ -1127,9 +1169,14 @@ const shown = viewer($("#shown"), {
       s = said ? t?.talk.find((x) => x.id === said) : t;
     if (s?.body?.t === "svg") {
       const y = s.body;
-      return { w: y.w * 3, h: y.h * 3, src: sketch(y, home.dark?.() ?? matchMedia("(prefers-color-scheme:dark)").matches), words: s.text };
+      return {
+        w: y.w * 3,
+        h: y.h * 3,
+        src: sketch(y, home.dark?.() ?? matchMedia("(prefers-color-scheme:dark)").matches),
+        words: plainly(board, s.text),
+      };
     }
-    return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: s.text } : null;
+    return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board, s.text) } : null;
   },
   pictured = () =>
     [...board.things.values()].filter((t) => (t.body?.t === "image" || t.body?.t === "svg") && atlas.spots.has(t.id)).map((t) => t.id);
@@ -1488,7 +1535,7 @@ function detail(err = "") {
     at = sheets(board),
     go = (x: Thing) => {
       const on = at.get(x.id)!;
-      return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
+      return `<dd><a data-go="${esc(x.id)}">${brief(plainly(board, glance(x).head), 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
     },
     page = t.body?.t === "html",
     // (which lines it is about: those it points at, or the one that was tapped in it)
@@ -1511,10 +1558,11 @@ function detail(err = "") {
       show: page ? "To try" : "Figure",
       note: "Note",
     }[t.kind];
-  const low = about.scrollHeight - about.scrollTop - about.clientHeight < 30;
+  const one = alone(board, t),
+    low = about.scrollHeight - about.scrollTop - about.clientHeight < 30;
   same(
     about,
-    `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${rich(board, t.text)}</p>${t.more ? `<p dir="auto">${rich(board, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body, reach(board, t)).left) ? shows(board, name, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board, t.why)}</dd>` : ""}` +
+    `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${one ? esc(one.name) : rich(board, t.text)}</p>${cards(board, t)}${t.more ? `<p dir="auto">${rich(board, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || t.body.t === "names" || start(t.body, reach(board, t)).left) ? shows(board, name, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board, t.why)}</dd>` : ""}` +
       (t.src.length
         ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}`
         : "") +
@@ -1529,6 +1577,8 @@ function detail(err = "") {
       (tied.length ? `<dt>Tied to</dt>${tied.map((l) => go(l.x) + (l.word ? `<dd>${esc(l.word)}</dd>` : "")).join("")}` : "") +
       `</dl>${thread(board, name, t, earlier === t.id, upTo === null ? busy : undefined)}`,
   );
+  const names = about.querySelector<HTMLElement>(".roll");
+  if (names) roll(names, t, desk);
   // (what was just said is in sight, and that someone is on it, unless they are reading further up)
   const said = t.talk.at(-1)?.id ?? "";
   if (!other && (said !== lastSaid || (low && !!busy !== lastBusy))) about.scrollTop = about.scrollHeight;
@@ -1648,7 +1698,7 @@ async function give(key: string, f: Blob | null | undefined) {
     if (key && spark.hidden) openSpark(null);
     if (!spark.hidden) words.focus();
   } else if (sel === to) field.focus();
-  else say(`The picture is kept with “${atlas.board.things.get(to)!.text.slice(0, 40)}”`);
+  else say(`The picture is kept with “${plainly(board, atlas.board.things.get(to)!.text).slice(0, 40)}”`);
 }
 /** what didn't get through goes back to where it was written, before what was written there since; if that thing is gone, to a spark of its own */
 function giveBack(id: string, text: string, pic: Picture | undefined, err: string) {
@@ -1750,6 +1800,20 @@ async function post(what: string, data: unknown): Promise<string> {
     return "The board can't be reached. Your words are still here.";
   }
 }
+// ---- "@" and a few letters: someone the board knows by name, in both places where they write
+const desk: Desk = {
+  board: () => board,
+  post,
+  leaf: () => leaf,
+  people: () => [...people, "you", "claude"],
+  say,
+  still: () => upTo !== null,
+};
+{
+  const at = picker(desk);
+  at(field);
+  at(document.querySelector<HTMLTextAreaElement>("#spark textarea")!);
+}
 async function send() {
   const id = sel,
     text = field.value,
@@ -1821,7 +1885,7 @@ panel.addEventListener("click", async (e) => {
       if (err) detail(err);
     } else if (more === "page") {
       const id = sel,
-        name = glance(board.things.get(id)!).head;
+        name = plainly(board, glance(board.things.get(id)!).head);
       arriving = id;
       const err = await post("page", { id, page: true });
       if (err) {
@@ -2637,11 +2701,11 @@ function search() {
       })[t.kind];
   const at = sheets(board);
   const things = [...board.things.values()]
-    .filter((t) => !w.length || ok(t.id + " " + t.text))
+    .filter((t) => !w.length || ok(t.id + " " + plainly(board, t.text)))
     .sort((a, b) => (atlas.land.get(b.id)?.up ?? 0) - (atlas.land.get(a.id)?.up ?? 0))
     .slice(0, 30)
     .map((t) => ({
-      text: t.text,
+      text: plainly(board, t.text),
       side: [
         t.page !== undefined ? "page" : side(t),
         at.get(t.id) !== leaf && at.get(t.id) !== t.id && `on ${cut(pageName(at.get(t.id)!), 24)}`,
@@ -2788,7 +2852,7 @@ function grew(news: Entry[]) {
   const e = news.filter((x) => !people.includes(x.by)).at(-1),
     back = e?.ops.flatMap((o) => (o.op === "say" && board.things.get(o.id)?.talk.some((s) => people.includes(s.by)) ? [o] : [])).at(-1);
   if (e && back && sel !== back.id)
-    offer(`${named(e.by)}: ${back.text.length > 90 ? back.text.slice(0, 88).trimEnd() + "…" : back.text}`, () => {
+    offer(`${named(e.by)}: ${cut(plainly(board, back.text), 90)}`, () => {
       goTo(back.id);
       about.scrollTop = about.scrollHeight;
     });

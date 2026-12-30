@@ -1,12 +1,15 @@
 // Where things are on the map. Nobody has to say: a new thing goes beside what it belongs to, pointing outward, and what is already there
 // keeps its side and its order. It follows from the log alone, so everyone sees the same map.
 import {
+  alone,
   apply,
+  calling,
   childrenOf,
   empty,
   glance,
   leaves,
   linesOf,
+  plainly,
   replay,
   view,
   wide,
@@ -15,6 +18,8 @@ import {
   type Entry,
   type Op,
   type Thing,
+  type Known,
+  type Who,
 } from "./core.ts";
 import { ground, type Ground } from "./salience.ts";
 
@@ -43,7 +48,9 @@ export const TYPE = [
     { size: 34, wide: 410 },
   ],
   LEAD = 1.3,
-  PAD = { x: 10, y: 6 };
+  PAD = { x: 10, y: 6 },
+  /** how large a face is where a thing stands for someone, at each of those sizes, and the air beside it */ FACE = [28, 32, 38, 48, 66],
+  FACED = 9;
 const ROOM = { x: 14 };
 
 /** the room a page gets on the map, whatever it asks for; opened large it has the whole window */
@@ -109,8 +116,33 @@ function sizeOne(b: Body, on?: Board): { w: number; h: number } {
     const { w, h } = guessShape(b, on);
     return { w, h };
   }
+  if (b.t === "names") {
+    const { w, h } = namesShape(b.of);
+    return { w, h };
+  }
   const { w, h } = codeShape(b.text);
   return { w, h };
+}
+/** a list of names, as the map shows it: a few of the faces, or the first of the names, and how many more there are */
+export function namesShape(l: Who[]): { w: number; h: number; faces: Who[]; words: string } {
+  const pics = l.filter((w) => w.pic),
+    faces = pics.length > 2 ? pics.slice(0, 9) : [],
+    left = l.length - faces.length,
+    em = 12.5 * 1.04;
+  if (faces.length) {
+    const words = left ? `+${left}` : "";
+    return { w: Math.ceil(faces.length * 20 + 8 + ems(words) * em + (left ? 8 : 0)), h: 28, faces, words };
+  }
+  let words = "",
+    n = 0;
+  for (const w of l) {
+    const next = words + (n ? ", " : "") + w.name;
+    if (n && ems(next) * em > 210) break;
+    words = next;
+    n++;
+  }
+  words = cut(words, 60) + (n < l.length ? `, +${l.length - n}` : "");
+  return { w: Math.ceil(ems(words) * em) + 6, h: 20, faces, words };
 }
 /** a letter of code, and a line of it. The page draws it with these very sizes, so what points at a line meets it */
 export const CODE = { em: 7.8, line: 19.5, x: 12, y: 10 };
@@ -212,8 +244,17 @@ const NARROW = /[iljI.,:;'’!|()[\] ]/,
   PICTURE = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u,
   JOINED = /[\u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]/u;
 /** what stands in a line and is no letter, as far as its room goes: a letter of code, a space in code, the edge of code, the mark of what's settled */
-const AS = { code: "\ue000", gap: "\ue001", edge: "\ue002", mark: "\ue003", talk: "\ue004", leaf: "\ue005" },
-  OWN: Record<string, number> = { [AS.code]: 0.55, [AS.gap]: 0.27, [AS.edge]: 0.3, [AS.mark]: 0.85, [AS.talk]: 1.35, [AS.leaf]: 0.6 };
+const AS = { code: "\ue000", gap: "\ue001", edge: "\ue002", mark: "\ue003", talk: "\ue004", leaf: "\ue005", face: "\ue006", big: "\ue007" },
+  OWN: Record<string, number> = {
+    [AS.code]: 0.55,
+    [AS.gap]: 0.27,
+    [AS.edge]: 0.3,
+    [AS.mark]: 0.85,
+    [AS.talk]: 1.35,
+    [AS.leaf]: 0.6,
+    [AS.face]: 1.4,
+    [AS.big]: 0,
+  };
 const letter = (c: string) =>
   OWN[c] ??
   (wide(c) === 2
@@ -256,9 +297,9 @@ export const NAMED = 26,
   LINKED = 40;
 /** a line as it's drawn, for reckoning its room: names of things say what the thing says, code is wider, marks are gone */
 export const spoken = (b: Board, s: string) =>
-  !/[`*[:]/.test(s)
+  !/[`*[:@]/.test(s)
     ? s
-    : s
+    : calling(b, s, (w) => (w.pic ? AS.face : "") + w.name)
         .replace(
           /`([^`]+)`/g,
           (_, c: string) => AS.edge + [...c].map((x) => (x === " " ? " " + AS.gap : wide(x) === 2 ? x : AS.code)).join("") + AS.edge,
@@ -267,7 +308,7 @@ export const spoken = (b: Board, s: string) =>
         .replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1$2")
         .replace(/\[([^\]\s]{1,32})\]/g, (all, id: string) => {
           const t = b.things.get(id.toLowerCase());
-          return t ? cut(glance(t).head, NAMED) : all;
+          return t ? cut(plainly(b, glance(t).head), NAMED) : all;
         })
         .replace(/(^|[\s(])https:\/\/([^\s<)]+)/g, (_, a: string, u: string) => a + u.replace(/^www\./, "").slice(0, LINKED));
 /** the text broken into lines as a page would, in ems: how many, and the longest */
@@ -309,8 +350,9 @@ function wrap(s: string, max: number, even = false): { n: number; w: number } {
 const HEFT = [1.05, 1.025, 1.025, 1.045, 1.05]; // (bolder letters are wider)
 const sizes = new WeakMap<Thing, { as: string; l: { w: number; h: number }[] }>();
 export function sizeOf(b: Board, t: Thing, tier: number, past: 0 | 1 | 2 = 0): { w: number; h: number } {
-  const said =
-      spoken(b, glance(t).head) +
+  const who = faceOf(b, t),
+    said =
+      (who ? AS.big + who.name : spoken(b, glance(t).head)) +
       (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") +
       // (on the line of a page stands how much is on it, and not how much was said)
       (t.holds !== undefined
@@ -336,9 +378,15 @@ const withAway = (s: { w: number; h: number }, l: NonNullable<Thing["away"]>) =>
   h: s.h + 19,
 });
 export const awayName = (l: NonNullable<Thing["away"]>) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
+/** whose face stands at the head of a thing: it is about them and nothing else */
+export const faceOf = (b: Board, t: Thing): Known | undefined => {
+  const w = t.text[0] === "@" && t.holds === undefined && !GLYPHED.has(t.kind) ? alone(b, t) : undefined;
+  return w?.pic || w?.faces ? w : undefined;
+};
 function reckon(b: Board, t: Thing, said: string, tier: number, past: 0 | 1 | 2, least: number): { w: number; h: number } {
   const k = TYPE[tier],
-    glyph = GLYPHED.has(t.kind) ? 18 : 0,
+    face = said[0] === AS.big ? FACE[tier] : 0,
+    glyph = GLYPHED.has(t.kind) ? 18 : face && face + FACED,
     em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1),
     l = wrap(said, k.wide / em, true),
     full = past < 2 && t.body ? bodySize(t.body, b, least) : undefined,
@@ -346,7 +394,7 @@ function reckon(b: Board, t: Thing, said: string, tier: number, past: 0 | 1 | 2,
     body = full && { w: full.w * k0, h: full.h * k0 };
   return {
     w: Math.ceil(Math.max(l.w * em + 3 + glyph, body?.w ?? 0) + PAD.x * 2),
-    h: Math.ceil(l.n * k.size * LEAD + (body ? body.h + 10 : 0) + PAD.y * 2),
+    h: Math.ceil(Math.max(l.n * k.size * LEAD, face) + (body ? body.h + 10 : 0) + PAD.y * 2),
   };
 }
 export const GLYPHED = new Set(["ask", "for", "against", "so", "do"]);

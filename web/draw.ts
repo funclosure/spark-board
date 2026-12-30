@@ -1,17 +1,22 @@
 // From things to HTML. Every word goes through esc() first.
 import {
+  alone,
   asked,
   atLines,
+  calling,
   firmness,
   glance,
   leaves,
+  plainly,
   plural,
   waiting,
   type Board,
   type Body,
   type Source,
   type Thing,
+  type Who,
   stamp,
+  whoIn,
 } from "../src/core.ts";
 import {
   answer,
@@ -19,12 +24,14 @@ import {
   bodySize,
   codeShape,
   cut,
+  faceOf,
   guessShape,
   reach,
   start,
   GLYPHED,
   LINKED,
   NAMED,
+  namesShape,
   pageSize,
   tableShape,
   SMALL,
@@ -37,15 +44,31 @@ import type { Home } from "./home.ts";
 export const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 export const brief = (s: string, n: number) => esc(cut(s, n));
+/** the face of someone, where there is one; `far`: only fetched once it comes into sight */
+export const face = (w: Who, far = false) =>
+  w.pic ? `<img class="face" src="${esc(places.home!.file(w.pic))}" alt=""${far ? ` loading="lazy"` : ""} draggable="false">` : "";
+/** the face, or else the first letters of the name in its place */
+export const faceOr = (w: Who, far = false) => {
+  const l = w.name.split(/[\s-]+/).filter((x) => /^[\p{L}\p{N}]/u.test(x));
+  return (
+    face(w, far) ||
+    `<i class="face">${esc((l.length > 1 ? [l[0], l.at(-1)!] : [l[0] ?? w.name]).map((x) => [...x][0].toUpperCase()).join(""))}</i>`
+  );
+};
+/** (the face and the first word stay on one line) */
+const who = (w: Who) => {
+  const [first, ...rest] = w.name.split(" ");
+  return `<span class="who${w.pic ? "" : " bare"}"><span>${face(w)}${esc(first)}</span>${rest.length ? " " + esc(rest.join(" ")) : ""}</span>`;
+};
 export function rich(b: Board, s: string) {
-  return esc(s)
+  return calling(b, esc(s), who)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<i>$2</i>")
     .replace(/\n/g, "<br>")
     .replace(/\[([^\]\s]{1,32})\]/g, (all, id) =>
       b.things.has(id.toLowerCase())
-        ? `<a data-go="${id.toLowerCase()}">${brief(glance(b.things.get(id.toLowerCase())!).head, NAMED)}</a>`
+        ? `<a data-go="${id.toLowerCase()}">${brief(plainly(b, glance(b.things.get(id.toLowerCase())!).head), NAMED)}</a>`
         : all,
     )
     .replace(
@@ -112,6 +135,20 @@ function guess(b: Board, t: Thing, y: Extract<Body, { t: "guess" }>): string {
     `</div><p dir="auto">${n === undefined ? (one ? "Think first, then look" : "What do you think?") : `${rich(b, answer(y, n))} <button data-g="-1">${one ? "Hide" : "Again"}</button>`}</p></div>`
   );
 }
+/** who a thing is about, for whoever comes closer: the face, who that is, and where it leads */
+export const cards = (b: Board, t: Thing): string => {
+  const one = alone(b, t);
+  return whoIn(b, `${t.text}\n${t.more ?? ""}`)
+    .filter((w) => w.more || w.url || w.pic)
+    .slice(0, 8)
+    .map((w) => {
+      const to = w.url?.replace(/^https?:\/\/(www\.)?/, "").split("/")[0],
+        tag = w.url ? "a" : "div",
+        said = [one ? "" : `<b>${esc(w.name)}</b>`, w.more ? esc(w.more) : "", to ? `<small>${esc(to)} ↗</small>` : ""];
+      return `<${tag} class="card"${w.url ? ` href="${esc(w.url)}" target="_blank" rel="noopener noreferrer"` : ""}>${face(w)}<span dir="auto">${said.filter(Boolean).join("<br>")}</span></${tag}>`;
+    })
+    .join("");
+};
 export const named = (by: string) => by.slice(0, 1).toUpperCase() + by.slice(1);
 /** what a thing shows; `k` is how large */
 export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): string {
@@ -134,16 +171,22 @@ export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): s
   }
   if (y.t === "code") return `<div class="fig">${code(y, whole)}${more}</div>`;
   if (y.t === "guess") return guess(b, t, y);
+  if (y.t === "names") {
+    // (all of them, to look through and to change, is for the panel: app.ts fills it in)
+    if (whole) return `<div class="roll"></div>`;
+    const { faces, words } = namesShape(y.of);
+    return `<div class="fig names">${faces.map((w) => face(w)).join("")}${words ? `<span>${esc(words)}</span>` : ""}</div>`;
+  }
   if (y.t === "image")
-    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(t.text)}" draggable="false"></div>`;
+    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
   if (y.t === "svg") {
     const now = places.home!.dark?.(),
       { w } = bodySize(y);
-    return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+    return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(plainly(b, t.text))}" draggable="false"></picture></div>`;
   }
   const light = places.home!.poster(t.id, stamp(y), false),
     dark = places.home!.poster(t.id, stamp(y), true);
-  return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(t.text)}" draggable="false"></picture></div>`;
+  return `<div class="fig page${k < 1 ? " past" : ""}" data-fig="${esc(t.id)}" data-v="${stamp(y)}" style="height:${Math.round(pageSize(y).h * k)}px;--k:${k};--w:${pageSize(y).w}px;--h:${pageSize(y).h}px"><picture>${dark === light ? "" : `<source srcset="${esc(dark)}" media="(prefers-color-scheme:dark)">`}<img src="${esc(light)}" alt="${esc(plainly(b, t.text))}" draggable="false"></picture></div>`;
 }
 /** someone is on it: the bubble that says how much was said, with three dots in it, on the map and where the answer will stand */
 const onIt = (who: string) =>
@@ -212,11 +255,12 @@ export function nodes(v: View): Node[] {
         };
       }
       const isNew = news(t),
-        on = busy(t);
+        on = busy(t),
+        whose = faceOf(b, t);
       return {
         id: t.id,
-        cls: `n t${v.atlas.spots.get(t.id)!.tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}`,
-        html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}<div class="x"><span class="w" dir="auto">${rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(glance(b.things.get(t.away[0].id)!).head)}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`,
+        cls: `n t${v.atlas.spots.get(t.id)!.tier} k-${t.kind} s-${f.sure}${isNew ? " new" : ""}${yours.has(t.id) ? " yours" : ""}${on ? " busy" : wait.has(t.id) ? " waiting" : ""}${GLYPHED.has(t.kind) ? " gl" : ""}${t.body && !gone(t) ? " has" : ""}${whose ? " faced" : ""}`,
+        html: `<div class="in">${v.names ? `<span class="name">${esc(t.id)}${yours.has(t.id) ? " · for you" : ""}</span>` : ""}${GLYPHED.has(t.kind) ? `<i class="g">${GLYPH[t.kind] ?? ""}</i>` : ""}${whose ? faceOr(whose) : ""}<div class="x"><span class="w" dir="auto">${whose ? esc(whose.name) : rich(b, g.head)}${on ? onIt(on) : t.talk.length ? `<small title="What was said about it">${t.talk.length}</small>` : ""}</span>${gone(t) ? "" : shows(b, v.name, t, v.atlas.land.get(t.id)?.past ? SMALL : 1)}${t.away && !gone(t) ? `<a class="away" data-go="${esc(t.away[0].id)}" title="Tied to “${esc(plainly(b, glance(b.things.get(t.away[0].id)!).head))}”${t.away[0].word ? `: ${esc(t.away[0].word)}` : ""}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.500 8.500l5-5M4.500 3.500h4v4"/></svg>${esc(awayName(t.away))}</a>` : ""}</div>${yours.has(t.id) && !on && !v.names ? `<span class="for">For you</span>` : ""}</div>`,
       };
     });
 }

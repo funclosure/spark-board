@@ -1,11 +1,16 @@
 // The language: one thought per line, indented under what it grew from. A line needs no first word; some give it a shape. Lines in, ops out.
 import {
+  alone,
   apply,
   atLines,
+  calling,
   childrenOf,
   firmness,
   GLANCE,
+  handle,
+  known as knownHere,
   linesIn,
+  plainly,
   saidOf,
   sparks,
   unheard,
@@ -21,6 +26,7 @@ import {
   type Source,
   unread,
   type Thing,
+  type Who,
 } from "./core.ts";
 import { drawing } from "./drawing.ts";
 
@@ -84,6 +90,9 @@ export interface Outcome {
 
 /** A thing is called by a word of its own: the one fewest others use. */
 function nameFor(b: Board, text: string): string {
+  // (what stands for someone is called as they are)
+  const who = alone(b, { text });
+  if (who && who.id.length <= 32 && !b.things.has(who.id) && !b.aka.has(who.id)) return who.id;
   const bare = text.replace(/`[^`]*`|https?:\S+|\[[^\]]*\]/g, " "),
     all = new Map<string, number>();
   for (const t of b.things.values()) for (const w of wordsOf(t)) all.set(w, (all.get(w) ?? 0) + 1);
@@ -118,6 +127,7 @@ export function find(b: Board, ref: string): { id: string } | { slip: string } {
   const r = ref
     .trim()
     .replace(/^[[“"]+|[\]”".]+$/g, "")
+    .replace(/^@/, "")
     .toLowerCase();
   if (r && b.things.has(r)) return { id: r };
   if (b.aka.has(r)) return { id: b.aka.get(r)! };
@@ -184,6 +194,8 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
   };
   // " | [name]" may name a thing that comes further down: conclusions are often written first
   const later: { i: number; id: string; ref: string }[] = [];
+  /** "@name" that meant nobody when it was read: the list of names may come further down */
+  const strangers: { i: number; run: string }[] = [];
   if (under) {
     const f = find(b, under);
     if ("slip" in f) {
@@ -218,6 +230,18 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
         slip(from, "a figure needs a line above it to belong to: show What it is");
         continue;
       }
+      if (fence[2].toLowerCase() === "names") {
+        const l = namesOf(b, last, inner, hooks);
+        for (const s of l.slips) slip(from, s);
+        if (l.change ? l.of.length + l.drop.length : l.of.length)
+          act(
+            l.change
+              ? { op: "names", id: last, ...(l.of.length && { add: l.of }), ...(l.drop.length && { drop: l.drop }) }
+              : { op: "set", id: last, body: { t: "names", of: l.of } },
+            last,
+          );
+        continue;
+      }
       const body = bodyOf(fence[2].toLowerCase(), inner, fence[3] ? { w: +fence[3], h: +fence[4] } : undefined);
       if ("slip" in body) slip(from, body.slip);
       // (what someone is to guess is no question the board is waiting on)
@@ -239,13 +263,16 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       lines0: Lines | undefined; // "3: it still uses n", under a code: about its third line
     const over = stack.findLast((s) => s.indent < indent),
       code = hooks.plain ? undefined : codeOf(b, over ? over.id : ctx),
-      line = (code ? raw.trim().replace(LINED, (_, a, z, rest) => ((lines0 = [+a, +(z ?? a)]), rest)) : raw.trim())
-        .replace(/^(?:[-•]|#{1,6})\s+/, "")
-        .replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
-          if (!hooks.people?.includes(n.toLowerCase())) return all;
-          to = n.toLowerCase();
-          return a;
-        })
+      line = knownHere(
+        b,
+        (code ? raw.trim().replace(LINED, (_, a, z, rest) => ((lines0 = [+a, +(z ?? a)]), rest)) : raw.trim())
+          .replace(/^(?:[-•]|#{1,6})\s+/, "")
+          .replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
+            if (!hooks.people?.includes(n.toLowerCase())) return all;
+            to = n.toLowerCase();
+            return a;
+          }),
+      )
         .replace(/ {2,}/g, " ")
         .trim()
         // (the ! and the [name] may stand before the shape, in any order: "! fact: …", "[s] so …", "[d] ! do …")
@@ -270,6 +297,8 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
         (!lines0 &&
           (VERBS as readonly string[]).includes(first) &&
           (hooks.strict || reads(b, first, m![3] ?? "", /^[A-Z]/.test(m![1]), indent > 0 && !!stack.length)));
+    if (!hooks.plain && line.includes("@"))
+      calling({ ...b, whos: ANYONE }, line, String, (run) => !hooks.people?.includes(run.toLowerCase()) && strangers.push({ i, run }));
     const bang = line.match(/^(!{1,3})\s*/);
     let verb: string = hooks.plain
       ? "note"
@@ -727,6 +756,16 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
     }
     act({ op: "set", id, state: verb === "drop" ? "dropped" : verb === "reopen" ? "" : "settled", why }, id);
   }
+  if (b.whos.size)
+    for (const { i, run } of strangers)
+      calling(b, "@" + run, String, () => {
+        const near = [...b.whos.keys()].filter((k) => close(k, run.toLowerCase())).slice(0, 3),
+          list = [...b.whos.values()].map((w) => b.aka.get(w.in) ?? w.in)[0];
+        slip(
+          i,
+          `this board knows no @${run}${near.length ? `; did you mean ${near.map((k) => "@" + k).join(" or ")}?` : `. To add a name: edit ${list}: and under it a fence \`\`\`names with + ${run.replaceAll("-", " ")}`}`,
+        );
+      });
   for (const { i, id: first, ref } of later) {
     // (it may have been merged since, further down in the same write)
     const id = b.aka.get(first) ?? first,
@@ -744,6 +783,72 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
     }
   }
   return out;
+}
+
+/** (somebody, so that every "@name" is looked at) */
+const ANYONE = new Map([["", { id: "", name: "", in: "" }]]);
+/** One name: "[ada-lovelace] Ada Lovelace // wrote the first program | ada.jpg | https://…". Any other words after a stroke are what else she is called */
+export function nameLine(l: string, hooks: Pick<Hooks, "image">): { id?: string; who: Omit<Who, "id">; slip?: string } | null {
+  const own = l.match(/^\[([\p{L}\p{N}_-]{1,60})\]\s*/u),
+    parts = l.slice(own?.[0].length ?? 0).split(/\s+\|\s+/),
+    [name, more] = halves(parts[0].trim().replace(/^@/, "")),
+    who: Omit<Who, "id"> = { name: name.replace(/\s+/g, " ").slice(0, 80), ...(more && { more }) };
+  let slip: string | undefined;
+  if (!name) return null;
+  for (const p of parts
+    .slice(1)
+    .map((x) => x.trim())
+    .filter(Boolean)) {
+    if (/^https?:\/\/\S+$/.test(p)) who.url = p;
+    else if (/\.(?:png|jpe?g|webp|gif)$/i.test(p)) {
+      const y = hooks.image(p);
+      if (y?.t === "image") who.pic = y.file;
+      else slip = `no picture at ${p}, so ${who.name} has none`;
+    } else (who.aka ??= []).push(p.slice(0, 80));
+  }
+  return { ...(own && { id: own[1].toLowerCase() }), who, slip };
+}
+/** A list of names. Under one that is there already, + adds and - takes off, and the others stay; what isn't said again of someone stays too */
+function namesOf(b: Board, id: string, inner: string, hooks: Hooks): { change: boolean; of: Who[]; drop: string[]; slips: string[] } {
+  const y = b.things.get(id)!.body,
+    old = y?.t === "names" ? y.of : [],
+    lines = inner
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean),
+    bare = (l: string) => l.replace(/^[-+−•]\s+/, ""),
+    is = (s: string) => {
+      const n = s
+        .trim()
+        .replace(/^[@[]|\]$/g, "")
+        .toLowerCase();
+      return old.find((w) => w.id === n) ?? old.find((w) => [w.name, ...(w.aka ?? [])].some((x) => x.toLowerCase() === n));
+    },
+    change = old.length > 0 && (lines.some((l) => /^\+\s/.test(l)) || lines.every((l) => /^[-−]\s/.test(l) && !!is(bare(l)))),
+    of = new Map<string, Who>(),
+    drop: string[] = [],
+    slips: string[] = [];
+  for (const l of lines) {
+    if (change && /^[-−]\s/.test(l)) {
+      const w = is(bare(l));
+      if (w) drop.push(w.id);
+      else slips.push(`nobody on this list is called "${bare(l).slice(0, 40)}"`);
+      continue;
+    }
+    const n = nameLine(bare(l), hooks);
+    if (!n) continue;
+    if (n.slip) slips.push(n.slip);
+    const had = (n.id && is(n.id)) || is(n.who.name),
+      at =
+        had?.id ??
+        handle(
+          n.id ?? n.who.name,
+          (x) => of.has(x) || old.some((w) => w.id === x) || !!hooks.people?.includes(x) || (b.whos.get(x)?.in ?? id) !== id,
+        );
+    of.set(at, { ...had, ...of.get(at), ...n.who, id: at });
+  }
+  if (!of.size && !drop.length) slips.push("one name to a line: Ada Lovelace // who that is | ada.jpg | https://…");
+  return { change, of: [...of.values()], drop, slips };
 }
 
 /** a first word that may give the line its shape, with how far it's lifted */
@@ -860,7 +965,7 @@ export function search(b: Board, q: string): Thing[] {
     w = p.split(/\s+/).filter(Boolean),
     hay = [...b.things.values()].map((t) => ({
       t,
-      s: `${t.id} ${t.text} ${t.more ?? ""} ${t.src.map((s) => srcText(s)).join(" ")} ${t.why}`.toLowerCase(),
+      s: `${t.id} ${t.text} ${plainly(b, t.text)} ${t.more ?? ""} ${t.src.map((s) => srcText(s)).join(" ")} ${t.why}`.toLowerCase(),
     }));
   const all = hay.filter((x) => w.every((y) => x.s.includes(y)));
   if (all.length) return all.sort((a, b) => +b.s.includes(p) - +a.s.includes(p)).map((x) => x.t);
@@ -991,7 +1096,9 @@ const bodyText = (t: Thing) => {
                     ([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`,
                   )
                   .join("")}}`
-              : ` {${y.lang || "text"}, ${y.text.split("\n").length} lines}`;
+              : y.t === "names"
+                ? ` {${y.of.length} ${y.of.length === 1 ? "name" : "names"}}`
+                : ` {${y.lang || "text"}, ${y.text.split("\n").length} lines}`;
 };
 /** a file by its name alone: its folder is told once, when someone comes closer */
 export const srcShort = (s: Source) => (s.t === "file" ? s.path.split("/").at(-1)! + (s.line ? ":" + s.line : "") : srcText(s));
@@ -1022,8 +1129,18 @@ export function lineOf(
     .join("");
   return `${t.lines ? atLines(t.lines) + ": " : ""}${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? (o.brief ? " //…" : " // " + t.more) : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
+/** a name as it is written in a list; `all`: with its picture and where it leads */
+export const nameText = (w: Who, all = true) =>
+  `[${w.id}] ${w.name}${w.more ? " // " + w.more : ""}${[...(w.aka ?? []), ...(all ? [w.pic, w.url] : [])]
+    .filter(Boolean)
+    .map((x) => " | " + x)
+    .join("")}`;
+/** whom these words mean, for who can't see a face: "@ada-lovelace is Ada Lovelace // wrote the first program" */
+export const meant = (l: Who[]) =>
+  l.map((w) => `@${w.id} is ${w.name}${w.more ? ", " + w.more : ""}${w.url ? ` (${w.url})` : ""}`).join("; ");
 /** What a thing shows, in lines. A page's code is told only when asked for: it is long, and says little about the thought. */
-export function bodyLines(y: Body, code = true): string[] {
+/** `whole`: a long list of names too */
+export function bodyLines(y: Body, code = true, whole = true): string[] {
   if (y.t === "table") return ["```table", ...y.rows.map((r) => r.join(" | ")), "```"];
   if (y.t === "bars") return ["```bars", ...y.rows.map((r) => `${r.label}: ${r.n}${r.unit ? " " + r.unit : ""}`), "```"];
   if (y.t === "html") return !code ? [] : ["```html" + (y.w ? ` ${y.w}x${y.h}` : ""), ...y.html.split("\n"), "```"];
@@ -1031,6 +1148,15 @@ export function bodyLines(y: Body, code = true): string[] {
   if (y.t === "guess")
     return ["```guess", ...y.choices.map((c, i) => `${i === y.right ? "= " : ""}${c.text}${c.why ? " // " + c.why : ""}`), "```"];
   if (y.t === "code") return ["```" + y.lang, ...y.text.split("\n"), "```"];
+  if (y.t === "names") {
+    const some = whole || y.of.length <= 40 ? y.of : y.of.slice(0, 12);
+    return [
+      "```names",
+      ...some.map((w) => nameText(w, code)),
+      ...(some === y.of ? [] : [`… and ${y.of.length - some.length} more`]),
+      "```",
+    ];
+  }
   return [];
 }
 export { path };

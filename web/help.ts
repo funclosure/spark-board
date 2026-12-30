@@ -8,6 +8,7 @@ const KEYS: [string, string][] = [
     ["Closer, further", "+ −"],
     ["From thing to thing", "↑ ↓ ← →"],
     ["Write to it", "Enter"],
+    ["Someone the board knows by name", "@"],
     ["Open its picture or page", "Space"],
     ["Take back the last thing you did", "⌘Z"],
     ["Watch how it came about", "R"],
