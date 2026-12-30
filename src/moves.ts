@@ -1,6 +1,6 @@
 // What a person does on the page, turned into entries of the log, and how an entry is taken back. Nothing here knows where a board is kept:
 // the server on this Mac and the page that lives in a Claude Artifact both use it.
-import { KINDS, leaves, replay, type Board, type Body, type Entry, type Op, type State } from "./core.ts";
+import { KINDS, leaves, linesIn, replay, type Board, type Body, type Entry, type Lines, type Op, type State } from "./core.ts";
 
 /** why something can't be done, in words for the person who asked */
 export class No extends Error {
@@ -13,6 +13,7 @@ export class No extends Error {
 }
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null),
+  span = (v: any): v is Lines => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n > 0) && v[0] <= v[1],
   spot = (v: any) =>
     v && [v.x, v.y].every((n: unknown) => typeof n === "number" && Math.abs(n) < 1e6) ? { x: Math.round(v.x), y: Math.round(v.y) } : null;
 /** a thing by its name, also when it was merged into another while they were writing */
@@ -21,7 +22,7 @@ export const one = (board: Board, v: unknown) => {
   return !i ? null : board.things.has(i) ? i : (board.aka.get(i) ?? null);
 };
 
-export const MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page"] as const;
+export const MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess"] as const;
 export type Move = (typeof MOVES)[number];
 /** One thing a person did, as changes to the log, and what the page hears back. Throws `No` when it can't be. */
 export function move(
@@ -47,7 +48,13 @@ export function move(
     // (one thought, whatever they typed: a person's words are never read as commands)
     const id = "spark-" + Math.random().toString(36).slice(2, 6);
     // (what they say about a thing goes behind it, and the map changes by what comes of it; only a thought of its own is a new thing)
-    if (on) return { ops: [{ op: "say", id: on, name: id, text, ...(body && { body }) }], back: { id: on, said: id } };
+    if (on) {
+      const at = b?.lines && span(b.lines) && linesIn(board.things.get(on)!, b.lines);
+      return {
+        ops: [{ op: "say", id: on, name: id, text, ...(body && { body }), ...(at && { lines: at.lines }) }],
+        back: { id: on, said: id },
+      };
+    }
     return {
       ops: [
         {
@@ -91,6 +98,11 @@ export function move(
   if (what === "state") {
     if (!id || !["", "settled", "dropped"].includes(b?.state)) throw new No("which thing, and what about it?");
     return ok({ op: "set", id, state: b.state as State, why: str(b?.why, 500) ?? "" });
+  }
+  if (what === "guess") {
+    const y = id ? board.things.get(id)!.body : undefined;
+    if (y?.t !== "guess" || !Number.isInteger(b?.n) || !y.choices[b.n]) throw new No("there is nothing to guess here any more", 409);
+    return ok({ op: "guess", id: id!, n: b.n });
   }
   if (what === "lift") {
     if (!id || ![1, -1].includes(b?.by)) throw new No("which thing, up or down?");
@@ -165,12 +177,15 @@ const text = (v: unknown) => typeof v === "string",
             ? text(y.svg) && num(y.w) && num(y.h) && y.w > 0 && y.h > 0
             : y?.t === "code"
               ? text(y.text) && text(y.lang)
-              : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
+              : y?.t === "guess"
+                ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right]
+                : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
   words = (o: any) =>
     may(o.more, text) &&
     may(o.body, body) &&
     may(o.rests, (v) => list(v, text)) &&
     may(o.src, (v) => list(v, source)) &&
+    may(o.lines, span) &&
     may(o.lift, num) &&
     may(o.to, text) &&
     may(o.why, text) &&
@@ -190,6 +205,7 @@ const text = (v: unknown) => typeof v === "string",
     link: (o) => text(o.from) && text(o.to) && text(o.word),
     unlink: (o) => text(o.from) && text(o.to),
     merge: (o) => text(o.id) && text(o.into) && may(o.why, text),
+    guess: (o) => text(o.id) && Number.isInteger(o.n),
     say: (o) => text(o.id) && text(o.name) && text(o.text) && words(o),
     fold: (o) => text(o.id) && text(o.into),
     unfold: (o) => text(o.id) && may(o.name, text),

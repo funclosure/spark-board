@@ -409,7 +409,14 @@ async function takeIn(id: string, d: any) {
   try {
     const doc = db.doc(`${here}/in/${id}`),
       e = "in-" + id;
-    if (!(await doc.acquire({ holder: TAB, ttlMs: 30_000 })).acquired) return;
+    if (!(await doc.acquire({ holder: TAB, ttlMs: 30_000 })).acquired) {
+      // (another page has it. If that one was closed over it, it is this one's turn once the hold has run out)
+      setTimeout(async () => {
+        const s = await doc.get().catch(() => null);
+        if (s?.exists) void takeIn(id, s.data());
+      }, 31_000);
+      return;
+    }
     // (it speaks for itself, and never as one of the people)
     const by = typeof d.by === "string" && /^[\p{L}\p{N}_-]{1,30}$/u.test(d.by) && !people.includes(d.by) ? d.by : "claude",
       told = got.has(e)

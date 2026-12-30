@@ -1,6 +1,6 @@
 // What an author is told after writing on a board: the same words for the command, for a Claude the page started, and for the page itself
 // when it lives in a Claude Artifact.
-import { firmness, leaves, plural, sparks, type Board, type Op, type Source } from "./core.ts";
+import { atLines, firmness, leaves, linesOf, plural, sparks, type Board, type Op, type Source } from "./core.ts";
 import { flaws } from "./drawing.ts";
 import { srcShort, type Outcome } from "./lang.ts";
 import { spark } from "./read.ts";
@@ -139,6 +139,19 @@ export function tell(
       : [],
   );
   if (cited.length) out.push(...cited.slice(0, 12), ...(cited.length > 12 ? [`… and ${cited.length - 12} more: board read name`] : []));
+  // (so is a line of a code: also where what points into one ends up, once that has changed)
+  const aims = [...r.board.things.values()].flatMap((t) => {
+    const at = linesOf(r.board, t);
+    if (
+      !at ||
+      !r.ops.some(
+        (x) => (x.op === "add" || x.op === "set") && ((x.id === t.id && x.lines) || (x.op === "set" && x.id === at.of.id && x.body)),
+      )
+    )
+      return [];
+    return [`[${t.id}] points at ${atLines(at.lines)}: ${at.text.slice(0, 80) || "an empty line"}`];
+  });
+  if (aims.length) out.push(...aims.slice(0, 12), ...(aims.length > 12 ? [`… and ${aims.length - 12} more`] : []));
   // (whoever drew it may have no eyes for it)
   const shown = [...made, ...touched].filter((i) => r.ops.some((x) => "id" in x && x.id === i && "body" in x && x.body));
   for (const i of shown) {

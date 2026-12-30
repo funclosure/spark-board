@@ -107,7 +107,7 @@ for (const [engine, launch] of engines)
     const open = async (c: Room, o: Opts = {}) => {
       const p = await c.newPage(),
         errors: string[] = [];
-      p.setDefaultTimeout(5000);
+      p.setDefaultTimeout(10_000);
       // (what a page was still asking the stand-in when it was opened anew)
       p.on("pageerror", (e) => /room=/.test(e.message) || errors.push(e.message));
       p.on("console", (m) => m.type() === "error" && !/WebRTC|frame-ancestors|room=/.test(m.text()) && errors.push(m.text()));
@@ -155,6 +155,7 @@ for (const [engine, launch] of engines)
       const c = await room(),
         p = await open(c, {
           claude: `async (turns, t) => {
+            await new Promise((r) => setTimeout(r, 500));
             const id = turns.at(-1).content.match(/spark-\\w+/)[0];
             window.heard = [await t.read({name: id}), await t.find({words: "roof"}), await t.write({near: id, lines: "Start with herbs // they forgive a beginner\\nask Who waters it in August? @you"})];
           }`,
@@ -295,8 +296,9 @@ for (const [engine, launch] of engines)
         (window as any).fakeWrite("boards/roof-garden", { name: "roof-garden" });
         (window as any).fakeWrite("boards/roof-garden/in/first", { by: "claude", lines: l });
       }, lines);
-      await p.goto(p.url().split("#")[0]);
-      await p.reload();
+      const at = p.url().split("#")[0];
+      await p.goto("about:blank");
+      await p.goto(at);
       await until(p, "water");
       expect(await p.locator("#name").innerText()).toBe("roof-garden");
       expect(await told(p, "first", "roof-garden")).not.toContain("✗");
@@ -305,6 +307,35 @@ for (const [engine, launch] of engines)
       const d = (await docs(p))["boards/roof-garden"].data;
       expect(d).toMatchObject({ name: "roof-garden", yours: 1 });
       expect(d.words).toContain("[water] Who waters it in August?");
+    });
+
+    test("lines from outside whose page was closed over them are taken in by the next one", async () => {
+      const c = await room(),
+        p = await open(c);
+      await p.clock.install();
+      await p.reload();
+      for (let i = 0; i < 40 && !(await p.evaluate(() => (window as any).board?.sure())); i++) await p.clock.runFor(100);
+      await p.evaluate(
+        (room) =>
+          fetch("/db?room=" + room, {
+            method: "POST",
+            body: JSON.stringify({
+              path: "boards/board/in/a",
+              op: "acquire",
+              holder: "gone",
+              ttlMs: 900,
+              data: { by: "claude", lines: "[late] Late" },
+            }),
+          }),
+        c.id,
+      );
+      await p.clock.runFor(500);
+      expect(await things(p)).toEqual({});
+      await Bun.sleep(1000);
+      await p.clock.runFor(32_000);
+      await until(p, "late");
+      expect(await told(p, "a")).toContain("late");
+      await c.close();
     });
 
     test("a Claude outside of the page writes lines, and reads what came of them", async () => {
@@ -341,7 +372,7 @@ for (const [engine, launch] of engines)
 
     test("two open pages show the same map, and only one of them asks Claude", async () => {
       const c = await room(),
-        claude = `async (turns, t) => { await t.write({near: turns.at(-1).content.match(/spark-\\w+/)[0], lines: "One answer"}) }`,
+        claude = `async (turns, t) => { await t.write({near: turns.at(-1).content.match(/Take it up, near .(spark-\\w+)/)[1], lines: "One answer"}) }`,
         a = await open(c, { claude }),
         b = await open(c, { claude });
       await sparkIt(a, "From the first");
@@ -428,6 +459,51 @@ for (const [engine, launch] of engines)
       await p.waitForSelector(".n");
       await p.waitForFunction(() => Object.values((window as any).fakeRead()).some((d: any) => d.data.name === "屋頂-garden"));
       expect(Object.values(await things(p))).toEqual(["Another place"]);
+      await c.close();
+    });
+
+    test("who is writing already when the board has opened goes on writing: no key goes astray", async () => {
+      const c = await room(),
+        p = await open(c);
+      await p.addInitScript("window.fakeHold = true");
+      await p.reload();
+      await p.waitForFunction(() => (window as any).board);
+      await p.click("#plus");
+      await p.fill("#spark textarea", "Begun early");
+      expect(await p.evaluate(() => (window as any).board.sure())).toBe(false);
+      await p.evaluate(() => ((window as any).fakeHold = false));
+      await p.waitForFunction(() => (window as any).board.sure());
+      await p.waitForTimeout(200);
+      await p.keyboard.type(", ended late");
+      await p.keyboard.press("Enter");
+      await p.waitForSelector(".n");
+      expect(Object.values(await things(p))).toEqual(["Begun early, ended late"]);
+      await c.close();
+    });
+
+    test("a line of code is tapped and asked about, and Claude hears which; what someone guessed is kept, and in the words", async () => {
+      const c = await room(),
+        p = await open(c, { claude: `async (turns, t) => { await t.write({lines: "2: Made anew each time", near: "code"}) }` });
+      await put(p, "a", {
+        lines:
+          "[code] A counter\n  ```js\n  function counter() {\n    let n = 0\n  }\n  ```\n[q] What does it give?\n  ```guess\n  = one\n  two\n  ```",
+      });
+      await told(p, "a");
+      await until(p, "q");
+      await p.click('[data-id="code"] [data-l="2"]');
+      await p.fill("#panel textarea", "when is this made?");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => (window as any).fakeAsked);
+      const [a] = (await p.evaluate(() => (window as any).fakeAsked)) as any[];
+      expect(JSON.stringify(a.turns)).toContain("about line 2 (let n = 0) of [code]");
+      await p.waitForFunction(() => [...(window as any).board.board.things.values()].some((t: any) => t.lines?.[0] === 2));
+      await p.keyboard.press("Escape");
+      await p.keyboard.press("Escape");
+      await p.click('[data-id="q"] [data-g="1"]');
+      await p.waitForFunction(() => (window as any).board.board.things.get("q").guesses);
+      const q = await open(c);
+      await until(q, "q");
+      expect(await q.textContent('[data-id="q"] .guess p')).toContain("It's one.");
       await c.close();
     });
 

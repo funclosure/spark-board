@@ -113,7 +113,9 @@
           was.on = true;
           next({ docs: l.map(([k, v]) => snap(k, v)), empty: !l.length, docChanges: () => changes, metadata: { fromCache: false } });
         };
-        setTimeout(go, 25);
+        // (a slow line: a board opens when the test lets it)
+        const come = () => (window.fakeHold ? setTimeout(come, 25) : go());
+        setTimeout(come, 25);
         const h = (p) => p.startsWith(path + "/") && was.on && go();
         heard.add(h);
         return () => heard.delete(h);

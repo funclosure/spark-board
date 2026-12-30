@@ -2,9 +2,12 @@
 import {
   ago,
   asked,
+  atLines,
   childrenOf,
   firmness,
   leaves,
+  linesIn,
+  linesOf,
   path,
   plural,
   sheets,
@@ -171,6 +174,8 @@ export function closeUp(
     leaf = sheets(b).get(id)!;
   if (leaf && leaf !== id) out.push(`on the page [${leaf}] ${b.things.get(leaf)!.text}`);
   if (above.length) out.push("in " + above.map((i) => `[${i}] ${b.things.get(i)!.text}`).join(" › "));
+  const at = linesOf(b, t);
+  if (at) out.push(`points at ${atLines(at.lines)} of it: ${at.text}`);
   out.push(outline(b, { at: id, bodies: true, home, people, code }).text);
   if (t.body?.t === "html" && !code)
     out.push(
@@ -222,7 +227,7 @@ export function closeUp(
 export function thread(t: Thing, o: { last?: number; people?: string[] } = {}): string[] {
   const l = t.talk.slice(-(o.last ?? 12)),
     line = (s: Said) =>
-      `  ${s.by}${s.it ? " put" : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
+      `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length
     ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)]
     : [];
@@ -380,8 +385,13 @@ export function standing(
  */
 export const spark = (b: Board, { id, t, said }: Spark) =>
   said
-    ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} [${t.id}] “${t.text}”, says: “${said.text}”   [${id}]`
+    ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} ${onLines(t, said)}[${t.id}] “${t.text}”, says: “${said.text}”   [${id}]`
     : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent)!.text}` : ", on its own"}${onPage(b, t)}`;
+/** they tapped a line of a code before they said it */
+const onLines = (t: Thing, said: Said) => {
+  const at = said.lines && linesIn(t, said.lines);
+  return at ? `${atLines(at.lines)} (${at.text.length > 90 ? at.text.slice(0, 90) + "…" : at.text}) of ` : "";
+};
 const onPage = (b: Board, t: Thing) => {
   const leaf = sheets(b).get(t.id)!;
   return leaf && leaf !== t.id && leaf !== t.parent ? `, on the page [${leaf}] ${b.things.get(leaf)!.text}` : "";

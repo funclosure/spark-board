@@ -36,7 +36,9 @@ A comment on the page that was sent to you is about the thing it sits on. If it 
 - `@you` after a question puts it to the person. At most one or two at a time.
 - A drawing: under a line, indented, a fence that begins ```` ```svg 240x150 ```` with one `<svg viewBox="0 0 240 150">` in it. Colours by name, so it holds in light and dark: `var(--ink)` `var(--soft)` `var(--line)` `var(--accent)` `var(--good)` `var(--bad)`. Few words in it, 11 or larger, and give them a `fill` of their own.
 - A picture of the real thing: add the file to the artifact as an asset, name it in your document beside `lines` as `"pictures": { "haring.jpg": "<the asset's id>" }`, and write `Keith Haring, for the dance | haring.jpg 200 | https://where-it-is-from` (200 wide on the map, whole when tapped).
-- Other fences: ```` ```table ```` (rows of `a | b`), ```` ```bars ```` (`name: 12 ms`), or code.
+- Other fences: ```` ```table ```` (rows of `a | b`), ```` ```bars ```` (`name: 12 ms`), or code (```` ```js ````, ```` ```py ````).
+- Notes on code: its lines are numbered, and indented under it `3: words` is a note that points at line 3, `7-8: words` at two of them. `edit name: 4:` points one at another line. The person can tap a line and ask about that one; answer with a note on it.
+- A question to try before the answer shows, when they want to learn something: a fence ```` ```guess ```` under a line that asks, one choice to a line, `= ` before the right one, and after ` // ` why it is that, or what makes one choose it. `words` then says what they chose.
 - A small working page: `try What it is`, and under it a fence that begins ```` ```html 360x480 ````. One fragment with its style and script inside, no network, no libraries.
 
 ## How to be good at it

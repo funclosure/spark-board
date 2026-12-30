@@ -17,7 +17,12 @@ export type Body =
   | { t: "html"; html: string; w?: number; h?: number }
   | { t: "svg"; svg: string; w: number; h: number }
   | { t: "code"; text: string; lang: string }
+  /** a question to try before the answer shows: what to choose from, and which it is. With one, there is only something to look at */
+  | { t: "guess"; choices: { text: string; /** what it says to whoever chose it */ why?: string }[]; right: number }
   | { t: "image"; file: string; w: number; h: number; /** how wide it stands on the map */ at?: number };
+
+/** lines of a code, from the first to the last of them, counted from 1 */
+export type Lines = [number, number];
 
 /**
  * What was said about a thing, or stood on the map and has gone behind it. The map shows what stands now; this is how it came to that,
@@ -28,6 +33,7 @@ export interface Said {
   text: string;
   more?: string;
   body?: Body;
+  /** it is about these lines of the code it was said beside */ lines?: Lines;
   by: string;
   at: number;
   /** the entry it came with */ n: number;
@@ -46,6 +52,8 @@ export interface Thing {
   rests: string[];
   src: Source[];
   body?: Body;
+  /** the lines it points at, of the code it hangs from */ lines?: Lines;
+  /** what each person guessed here, the first first */ guesses?: Record<string, number[]>;
   state: State;
   why: string;
   /** how much its author wants it to stand out: -2 to 3 */
@@ -106,6 +114,7 @@ export type Op =
       rests?: string[];
       src?: Source[];
       body?: Body;
+      lines?: Lines;
       lift?: number;
       to?: string;
       pin?: { x: number; y: number };
@@ -125,6 +134,7 @@ export type Op =
       rests?: string[];
       src?: Source[];
       body?: Body;
+      lines?: Lines;
       state?: State;
       why?: string;
       /** a page of its own, or back on the map it came from */ page?: boolean;
@@ -134,7 +144,9 @@ export type Op =
   /** one thing turned out to be another: it goes from the map, its words stay in the other's history, and its name leads there */
   | { op: "merge"; id: string; into: string; why?: string }
   /** something said about a thing. It changes nothing on the map; it goes behind the thing, under a name of its own */
-  | { op: "say"; id: string; name: string; text: string; more?: string; body?: Body }
+  | { op: "say"; id: string; name: string; text: string; more?: string; body?: Body; lines?: Lines }
+  /** what someone thinks it is, before the answer shows. It changes nothing on the map */
+  | { op: "guess"; id: string; n: number }
   /** it has had its time, with all that hangs from it: off the map, and behind the thing it led to */
   | { op: "fold"; id: string; into: string }
   /** what stood on the map before it went behind this thing goes back there: all of it, or one with what hung from it */
@@ -186,6 +198,7 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
       rests: op.rests ?? [],
       src: op.src ?? [],
       body: op.body,
+      ...(op.lines && { lines: op.lines }),
       state: "",
       why: "",
       lift: op.lift ?? 0,
@@ -227,12 +240,18 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
       text: op.text,
       ...(op.more && { more: op.more }),
       ...(op.body && { body: op.body }),
+      ...(op.lines && { lines: op.lines }),
       by: e.by,
       at: e.at,
       n: b.n,
     };
     b.things.set(t.id, { ...t, n: b.n, nBy: e.by, hand: hand(t), talk: [...t.talk, said] });
     b.aka.set(op.name, t.id);
+    return true;
+  }
+  if (op.op === "guess") {
+    if (t.body?.t !== "guess" || !t.body.choices[op.n]) return false;
+    b.things.set(t.id, { ...t, guesses: { ...t.guesses, [e.by]: [...(t.guesses?.[e.by] ?? []), op.n] } });
     return true;
   }
   if (op.op === "fold") {
@@ -260,10 +279,25 @@ export function apply(b: Board, op: Op, e: Pick<Entry, "by" | "at">): boolean {
   }
   if (op.more !== undefined) next.more = op.more;
   if (op.kind) next.kind = op.kind;
-  if (op.parent !== undefined) next.parent = op.parent;
+  if (op.parent !== undefined && op.parent !== t.parent) {
+    next.parent = op.parent;
+    delete next.lines;
+  }
   if (op.rests) next.rests = op.rests;
   if (op.src) next.src = op.src;
-  if (op.body) next.body = op.body;
+  if (op.lines) next.lines = op.lines;
+  if (op.body) {
+    next.body = op.body;
+    delete next.guesses;
+    // (what points into a code goes along with its lines)
+    if (t.body?.t === "code") {
+      const was = t.body.text,
+        now = op.body.t === "code" ? op.body.text : null,
+        moved = <T extends { lines?: Lines }>(x: T): T => ({ ...x, lines: now === null ? undefined : follow(was, now, x.lines!) });
+      for (const x of b.things.values()) if (x.parent === t.id && x.lines) b.things.set(x.id, moved(x));
+      if (t.talk.some((s) => s.lines && !s.of)) next.talk = t.talk.map((s) => (s.lines && !s.of ? moved(s) : s));
+    }
+  }
   if (op.lift !== undefined) next.lift = Math.max(-2, Math.min(3, op.lift));
   if (op.to !== undefined) {
     next.to = op.to;
@@ -305,7 +339,7 @@ function leave(b: Board, id: string, into: string) {
     if (t.parent !== id && !t.rests.includes(id) && !said) continue;
     b.things.set(t.id, {
       ...t,
-      ...(t.parent === id && { parent: into }),
+      ...(t.parent === id && { parent: into, lines: undefined }),
       ...(t.rests.includes(id) && { rests: [...new Set(t.rests.map((r) => (r === id ? into : r)))].filter((r) => r !== t.id) }),
       ...(said && { text: to(t.text), ...(t.more && { more: to(t.more) }), why: to(t.why) }),
     });
@@ -449,6 +483,42 @@ export function replay(log: Entry[], upTo = log.length): Board {
   }
   return b;
 }
+
+/** where lines of a code are once it has been changed: with the same words, or else where those stood that took their place */
+export function follow(was: string, now: string, [a, z]: Lines): Lines {
+  const o = was.split("\n").map((l) => l.trimEnd()),
+    n = now.split("\n").map((l) => l.trimEnd());
+  let head = 0,
+    tail = 0;
+  while (head < o.length && head < n.length && o[head] === n[head]) head++;
+  while (tail < o.length - head && tail < n.length - head && o.at(-1 - tail) === n.at(-1 - tail)) tail++;
+  const at = (l: number) => {
+      if (l <= head) return l;
+      if (l > o.length - tail) return l + n.length - o.length;
+      let best = 0;
+      for (let i = head + 1; i <= n.length - tail; i++)
+        if (n[i - 1].trim() === o[l - 1].trim() && (!best || Math.abs(i - l) < Math.abs(best - l))) best = i;
+      return best || Math.max(1, Math.min(l, n.length - tail));
+    },
+    l = [at(a), at(z)];
+  return [Math.min(...l), Math.max(...l)];
+}
+/** the lines a thing points at, when what it hangs from is a code that has them */
+export function linesOf(b: Board, t: Thing): { of: Thing; lines: Lines; text: string } | null {
+  const of = t.lines && t.parent !== null ? b.things.get(t.parent) : undefined;
+  return of?.body?.t === "code" ? linesIn(of, t.lines!) : null;
+}
+export function linesIn(of: Thing, [a, z]: Lines): { of: Thing; lines: Lines; text: string } | null {
+  if (of.body?.t !== "code") return null;
+  const l = of.body.text.split("\n"),
+    text = l
+      .slice(a - 1, z)
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .join(" ");
+  return a >= 1 && a <= z && a <= l.length ? { of, lines: [a, Math.min(z, l.length)], text } : null;
+}
+export const atLines = ([a, z]: Lines) => (a === z ? `line ${a}` : `lines ${a}-${z}`);
 
 // ---- reading the shape
 
@@ -661,6 +731,7 @@ export function asked(b: Board, sure = firmness(b)): Thing[] {
     (t) =>
       t.to &&
       !t.state &&
+      !t.guesses?.[t.to] &&
       sure.get(t.id)!.sure !== "settled" &&
       !spoke(t) &&
       !trunk(b, t.id).some((i) => b.things.get(i)!.state === "dropped") &&

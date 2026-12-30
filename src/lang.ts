@@ -1,9 +1,11 @@
 // The language: one thought per line, indented under what it grew from. A line needs no first word; some give it a shape. Lines in, ops out.
 import {
   apply,
+  atLines,
   childrenOf,
   firmness,
   GLANCE,
+  linesIn,
   saidOf,
   sparks,
   unheard,
@@ -14,6 +16,7 @@ import {
   type Body,
   type Entry,
   type Kind,
+  type Lines,
   type Op,
   type Source,
   unread,
@@ -201,11 +204,14 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       const from = i;
       let j = i + 1;
       while (j < lines.length && lines[j].trim() !== fence[1]) j++;
-      const lead = lines[i].match(/^\s*/)![0],
-        inner = lines
-          .slice(i + 1, j)
-          .map((l) => (l.startsWith(lead) ? l.slice(lead.length) : l.trimStart()))
-          .join("\n");
+      // (it may start further left than its fence: then only what all its lines share comes off, or code would lose its shape)
+      const own = lines.slice(i + 1, j),
+        lead = own.reduce((least, l) => {
+          let n = 0;
+          while (n < least.length && l[n] === least[n]) n++;
+          return l.trim() ? least.slice(0, n) : least;
+        }, lines[i].match(/^\s*/)![0]),
+        inner = own.map((l) => (l.startsWith(lead) ? l.slice(lead.length) : l.trimStart())).join("\n");
       i = j;
       if (j === lines.length) slip(from, `this figure is never closed with ${fence[1]}, so all that follows went into it`);
       if (!last) {
@@ -214,14 +220,26 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       }
       const body = bodyOf(fence[2].toLowerCase(), inner, fence[3] ? { w: +fence[3], h: +fence[4] } : undefined);
       if ("slip" in body) slip(from, body.slip);
-      else act({ op: "set", id: last, body: body.body }, last);
+      // (what someone is to guess is no question the board is waiting on)
+      else
+        act(
+          {
+            op: "set",
+            id: last,
+            body: body.body,
+            ...(body.body.t === "guess" && b.things.get(last)!.kind === "ask" && { kind: "show" as const }),
+          },
+          last,
+        );
       continue;
     }
 
     // "ask …", "for: …", "idea! …" (each ! lifts it), "- …"; anything else is a plain thought, a question when it ends like one
-    let to: string | undefined; // "Which look? @robin" puts it to that person
-    const line = raw
-        .trim()
+    let to: string | undefined, // "Which look? @robin" puts it to that person
+      lines0: Lines | undefined; // "3: it still uses n", under a code: about its third line
+    const over = stack.findLast((s) => s.indent < indent),
+      code = hooks.plain ? undefined : codeOf(b, over ? over.id : ctx),
+      line = (code ? raw.trim().replace(LINED, (_, a, z, rest) => ((lines0 = [+a, +(z ?? a)]), rest)) : raw.trim())
         .replace(/^(?:[-•]|#{1,6})\s+/, "")
         .replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
           if (!hooks.people?.includes(n.toLowerCase())) return all;
@@ -249,7 +267,8 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       first = m?.[1].toLowerCase() ?? "",
       known =
         ((first === "try" || isKind(first)) && !!m![3]?.trim() && !sentence(b, line, m!, !!hooks.strict)) ||
-        ((VERBS as readonly string[]).includes(first) &&
+        (!lines0 &&
+          (VERBS as readonly string[]).includes(first) &&
           (hooks.strict || reads(b, first, m![3] ?? "", /^[A-Z]/.test(m![1]), indent > 0 && !!stack.length)));
     const bang = line.match(/^(!{1,3})\s*/);
     let verb: string = hooks.plain
@@ -291,6 +310,7 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
           rest = rest.slice(up[0].length);
         }
       }
+      if (code && !lines0) rest = rest.replace(LINED, (_, a, z, rest) => ((lines0 = [+a, +(z ?? a)]), rest));
       const parts = rest.split(/\s\|\s/);
       rest = parts[0].trim();
       const on = sources(b, parts.slice(1), hooks);
@@ -313,6 +333,8 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
         fail(`"${verb}" what? Indent it under the thing it speaks to`);
         continue;
       }
+      const at = lines0 && linesIn(code!, lines0);
+      if (lines0 && !at) slip(i, noLine(code!, lines0));
       id ??= nameFor(b, rest);
       for (const ref of on.later) later.push({ i, id, ref });
       if (wide(rest) > GLANCE + 8) out.long.push(id);
@@ -327,6 +349,7 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
           ...(on.rests.length && { rests: on.rests }),
           ...(on.src.length && { src: on.src }),
           ...(on.body && { body: on.body }),
+          ...(at && { lines: at.lines }),
           ...(lift && { lift }),
           ...(to && { to }),
         },
@@ -662,6 +685,16 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
       }
       const up = why.match(LIFT)?.[1].length ?? 0;
       if (up) why = why.slice(up).trim();
+      // ("edit keeps: 4: new words", or only "edit keeps: 4:", points it at another line)
+      const from = codeOf(b, b.things.get(id)!.parent),
+        pointed = from && (why.match(LINED) ?? why.match(/^(?:lines?\s+)?(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?:()$/i)),
+        aims: Lines | null = pointed ? [+pointed[1], +(pointed[2] ?? pointed[1])] : null,
+        at = aims && linesIn(from!, aims);
+      if (aims) why = pointed![3];
+      if (aims && !at) {
+        slip(i, noLine(from!, aims));
+        continue;
+      }
       const parts = (" " + why).split(/\s\|\s/),
         on = sources(b, parts.slice(1), hooks);
       if ("slip" in on) {
@@ -680,6 +713,7 @@ export function compile(b: Board, text: string, who: Pick<Entry, "by" | "at">, h
           ...(parts[0].trim() && ((h) => ({ ...(h[0] && { text: h[0] }), ...(h[1] && { more: h[1] }) }))(halves(parts[0].trim()))),
           ...(on.src.length + on.rests.length + on.later.length > 0 && { src: on.src, rests: on.rests }),
           ...(on.body && { body: on.body }),
+          ...(at && { lines: at.lines }),
           ...(to && { to }),
           ...(up > b.things.get(id)!.lift && { lift: up }),
         },
@@ -740,6 +774,17 @@ function notRead(b: Board, ids: string[], { people = [], on = [] }: Hooks): stri
         return `${s.by} has just said beside [${id}]: “${s.text}”. Nobody has taken that up, so it stays on the map. Leave it there, or take it up first`;
   return "";
 }
+
+/** "3: what is to be said about it", under a code: about that line of it; "7-8: …" about several */
+const LINED = /^(?:lines?\s+)?(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?:\s+(?=\S)([\s\S]*)$/i;
+const codeOf = (b: Board, id: string | null): Thing | undefined => {
+    const t = id ? b.things.get(id) : undefined;
+    return t?.body?.t === "code" ? t : undefined;
+  },
+  noLine = (t: Thing, l: Lines) => {
+    const n = (t.body as { text: string }).text.split("\n").length;
+    return l[0] > l[1] ? `${l[0]} comes after ${l[1]}` : `[${t.id}] has ${n === 1 ? "one line" : `${n} lines`}, and no ${atLines(l)}`;
+  };
 
 const SHAPED = /^([A-Za-z]+)(!{0,3}):?(?:\s+([\s\S]*))?$/;
 /** Is this a change, or a thought that happens to start with the same word ("drop shadows look heavy")? A change names something on the board. */
@@ -905,6 +950,18 @@ function bodyOf(kind: string, inner: string, size?: { w: number; h: number }): {
     }
     return { body: { t: "bars", rows } };
   }
+  if (kind === "guess") {
+    const l = inner
+        .split("\n")
+        .map((x) => x.trim().replace(/^[-•]\s+/, ""))
+        .filter(Boolean)
+        .map((x) => ({ is: /^[=✓]\s/.test(x), of: halves(x.replace(/^[=✓]\s+/, "")) })),
+      right = l.length === 1 ? [0] : l.flatMap((x, i) => (x.is ? [i] : []));
+    if (l.some((x) => !x.of[0])) return { slip: "each line of a guess is something to choose: 1 // why it is that, or why not" };
+    if (right.length !== 1) return { slip: `which one is right? Put = before ${right.length ? "only that one" : "it"}: = 1 // why` };
+    if (l.length > 6) return { slip: "that is a lot to choose from: six at most" };
+    return { body: { t: "guess", choices: l.map(({ of: [text, why] }) => ({ text, ...(why && { why }) })), right: right[0] } };
+  }
   return { body: { t: "code", text: inner.replace(/\s+$/, ""), lang: kind } };
 }
 
@@ -928,7 +985,13 @@ const bodyText = (t: Thing) => {
           ? " {drawing}"
           : y.t === "html"
             ? " {page}"
-            : ` {${y.lang || "text"}, ${y.text.split("\n").length} lines}`;
+            : y.t === "guess"
+              ? ` {guess${Object.entries(t.guesses ?? {})
+                  .map(
+                    ([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`,
+                  )
+                  .join("")}}`
+              : ` {${y.lang || "text"}, ${y.text.split("\n").length} lines}`;
 };
 /** a file by its name alone: its folder is told once, when someone comes closer */
 export const srcShort = (s: Source) => (s.t === "file" ? s.path.split("/").at(-1)! + (s.line ? ":" + s.line : "") : srcText(s));
@@ -957,7 +1020,7 @@ export function lineOf(
     .filter(() => !o.brief)
     .map((x) => " | " + x)
     .join("");
-  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? (o.brief ? " //…" : " // " + t.more) : ""}${bodyText(t)}${on}${mark}${leaf}`;
+  return `${t.lines ? atLines(t.lines) + ": " : ""}${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? (o.brief ? " //…" : " // " + t.more) : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
 /** What a thing shows, in lines. A page's code is told only when asked for: it is long, and says little about the thought. */
 export function bodyLines(y: Body, code = true): string[] {
@@ -965,6 +1028,8 @@ export function bodyLines(y: Body, code = true): string[] {
   if (y.t === "bars") return ["```bars", ...y.rows.map((r) => `${r.label}: ${r.n}${r.unit ? " " + r.unit : ""}`), "```"];
   if (y.t === "html") return !code ? [] : ["```html" + (y.w ? ` ${y.w}x${y.h}` : ""), ...y.html.split("\n"), "```"];
   if (y.t === "svg") return !code ? [] : [`\`\`\`svg ${y.w}x${y.h}`, ...y.svg.split("\n"), "```"];
+  if (y.t === "guess")
+    return ["```guess", ...y.choices.map((c, i) => `${i === y.right ? "= " : ""}${c.text}${c.why ? " // " + c.why : ""}`), "```"];
   if (y.t === "code") return ["```" + y.lang, ...y.text.split("\n"), "```"];
   return [];
 }

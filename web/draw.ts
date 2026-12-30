@@ -1,7 +1,37 @@
 // From things to HTML. Every word goes through esc() first.
-import { asked, firmness, glance, leaves, plural, waiting, type Board, type Body, type Source, type Thing, stamp } from "../src/core.ts";
-import { awayName, bodySize, cut, start, GLYPHED, LINKED, NAMED, pageSize, tableShape, SMALL, type Atlas } from "../src/map.ts";
+import {
+  asked,
+  atLines,
+  firmness,
+  glance,
+  leaves,
+  plural,
+  waiting,
+  type Board,
+  type Body,
+  type Source,
+  type Thing,
+  stamp,
+} from "../src/core.ts";
+import {
+  answer,
+  awayName,
+  bodySize,
+  codeShape,
+  cut,
+  guessShape,
+  reach,
+  start,
+  GLYPHED,
+  LINKED,
+  NAMED,
+  pageSize,
+  tableShape,
+  SMALL,
+  type Atlas,
+} from "../src/map.ts";
 import { painted, type Drawing } from "../src/drawing.ts";
+import { painted as coloured } from "./code.ts";
 import type { Home } from "./home.ts";
 
 export const esc = (s: unknown) =>
@@ -51,11 +81,42 @@ export function sketch(y: Drawing, dark: boolean): string {
   if (!drawn.has(k)) drawn.set(k, painted(y, hue, dark));
   return drawn.get(k)!;
 }
+/** what this person has guessed: by the log, and just now, before the log says so (by the thing and what it shows). null: they want to guess again */
+export const guessed = { who: "", now: new Map<string, number | null>() };
+const code = (y: Extract<Body, { t: "code" }>, whole: boolean) => {
+  const text = y.text.replace(/\u0001/g, "").replace(/\t/g, "  "),
+    { gut, lines } = codeShape(text),
+    // (on the map its long lines go on where the map has reckoned with it; the panel is as wide as it is)
+    cut = (l: string, i: number) => lines[i].cuts.reduceRight((l, at) => l.slice(0, at) + "\u0001" + l.slice(at), l);
+  return `<pre class="code${whole ? "" : " set"}" style="--gut:${gut.toFixed(1)}px">${coloured(
+    whole ? text : text.split("\n").map(cut).join("\n"),
+    y.lang,
+    esc,
+  )
+    .map((l, i) => `<span class="ln" data-l="${i + 1}">${l.replaceAll("\u0001", "\n" + " ".repeat(lines[i].hang)) || " "}</span>`)
+    .join("")}</pre>`;
+};
+function guess(b: Board, t: Thing, y: Extract<Body, { t: "guess" }>): string {
+  const { cols, rows } = guessShape(y, b),
+    now = guessed.now.get(`${t.id} ${stamp(y)}`),
+    n = now === undefined ? t.guesses?.[guessed.who]?.at(-1) : (now ?? undefined),
+    one = y.choices.length === 1,
+    is = (i: number) => (n === undefined ? "" : i === y.right ? ' class="yes"' : i === n ? ' class="no"' : "");
+  return (
+    `<div class="fig guess${n === undefined ? "" : " told"}"><div class="among" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:${rows.map((h) => h + "px").join(" ")}">` +
+    (one
+      ? `<button data-g="0"${n === undefined ? "" : " disabled"}>Look</button>`
+      : y.choices
+          .map((c, i) => `<button data-g="${i}"${is(i)}${n === undefined ? "" : " disabled"} dir="auto">${rich(b, c.text)}</button>`)
+          .join("")) +
+    `</div><p dir="auto">${n === undefined ? (one ? "Think first, then look" : "What do you think?") : `${rich(b, answer(y, n))} <button data-g="-1">${one ? "Hide" : "Again"}</button>`}</p></div>`
+  );
+}
 export const named = (by: string) => by.slice(0, 1).toUpperCase() + by.slice(1);
 /** what a thing shows; `k` is how large */
 export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): string {
   if (!t.body) return "";
-  const { body: y, left } = whole ? { body: t.body, left: "" } : start(t.body),
+  const { body: y, left } = whole ? { body: t.body, left: "" } : start(t.body, reach(b, t)),
     more = left ? `<p class="left">${left}</p>` : "";
   if (y.t === "table") {
     const [h, ...r] = y.rows,
@@ -71,7 +132,8 @@ export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): s
     const top = Math.max(...y.rows.map((r) => Math.abs(r.n)), 1e-9);
     return `<div class="fig bars">${y.rows.map((r) => `<span>${esc(r.label)}</span><i><b style="width:${Math.max(0.5, (Math.abs(r.n) / top) * 100).toFixed(1)}%"></b></i><em>${r.n.toLocaleString("en")}${r.unit ? " " + esc(r.unit) : ""}</em>`).join("")}${more}</div>`;
   }
-  if (y.t === "code") return `<div class="fig"><pre>${esc(y.text)}</pre>${more}</div>`;
+  if (y.t === "code") return `<div class="fig">${code(y, whole)}${more}</div>`;
+  if (y.t === "guess") return guess(b, t, y);
   if (y.t === "image")
     return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(t.text)}" draggable="false"></div>`;
   if (y.t === "svg") {
@@ -100,7 +162,7 @@ export function thread(b: Board, name: string, t: Thing, all: boolean, busy?: st
     few
       .map(
         (s) =>
-          `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${
+          `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}${"lines" in s && s.lines ? `<small>${atLines(s.lines)}</small> ` : ""}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${
             s.body?.t === "image"
               ? `<img src="${esc(places.home!.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">`
               : ""

@@ -434,7 +434,9 @@ for (const [engine, launch] of engines)
         await p.waitForSelector("#panel .talk");
         const id = "z",
           said = sparks(load(b).board, ["robin"])[0].id;
-        expect([on(b).length, await sure(id)]).toEqual([5, true]);
+        // (it grows by what was said there, and is still whole once the map has come to rest)
+        await p.waitForTimeout(1200);
+        expect([on(b).length, await seen(id)]).toEqual([5, true]);
         take(b, [said], "claude");
         // (the same bubble at the thing and where the answer will stand; at the thing it moves no word)
         const words = () =>
@@ -1271,6 +1273,116 @@ for (const [engine, launch] of engines)
       expect(await p.locator(".n").count()).toBe(5);
       await p.click("#now");
       expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("code: a note lights up its line, right where its own line goes to; a tap on a line asks about that one", async () => {
+      const b = engine + "-code",
+        long = `const aVeryLongName = anotherVeryLongName(${"argument, ".repeat(14)}last)`;
+      write(
+        b,
+        `try [code] A counter\n  \`\`\`js\n  function counter() {\n    ${long}\n    return () => ++n\n  }\n  \`\`\`\n  [made] 2: Made in here\n  [keeps] 3: Still uses n\n  [last] 4: Done`,
+        me,
+      );
+      const p = await open(b),
+        lit = () => p.evaluate(() => [...document.querySelectorAll<HTMLElement>("#things .ln.at")].map((x) => x.dataset.l));
+      // (what the map has reckoned is where the browser has drawn it)
+      const off = await p.evaluate(() => {
+        const { atlas, board, cam } = (window as any).board,
+          el = document.querySelector('[data-id="code"]')!,
+          top = el.getBoundingClientRect().top;
+        return ["made", "keeps", "last"].map((id) => {
+          const r = el.querySelector(`[data-l="${board.things.get(id).lines[0]}"]`)!.getBoundingClientRect();
+          return Math.abs(((r.top + r.bottom) / 2 - top) / cam.z - atlas.spots.get("code").h / 2 - atlas.spots.get(id).aim);
+        });
+      });
+      expect(Math.max(...off)).toBeLessThan(1.5);
+      expect(await lit()).toEqual([]);
+      await p.click('[data-id="made"] .w');
+      expect(await lit()).toEqual(["2"]);
+      expect(await p.textContent("#panel .said1")).toContain("Line 2");
+      await p.click('[data-id="code"] [data-l="3"]');
+      expect(await lit()).toEqual(["3"]);
+      expect(await p.locator('#limbs .hot[data-to="keeps"]').count()).toBe(1);
+      expect(await p.getAttribute("#panel textarea", "placeholder")).toBe("About line 3");
+      await p.fill("#panel textarea", "why kept?");
+      await p.click("#panel .go");
+      await p.waitForSelector("#panel .talk small");
+      expect(load(b).board.things.get("code")!.talk).toMatchObject([{ by: "robin", text: "why kept?", lines: [3, 3] }]);
+      // tapped again, what comes next is about all of it
+      await p.click('[data-id="code"] [data-l="3"]');
+      if ((await lit()).length) await p.click('[data-id="code"] [data-l="3"]');
+      expect([await lit(), await p.getAttribute("#panel textarea", "placeholder")]).toEqual([[], "Add to this"]);
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent(
+      "a guess: the answer shows once they have chosen, nothing moves, and it is there again after opening anew",
+      async () => {
+        const b = engine + "-guess";
+        write(
+          b,
+          "[q] What does it give?\n  ```guess\n  = one // Each has its own\n  two\n  three // That is the other\n  ```\n  And then?",
+          me,
+        );
+        const p = await open(b, engine === "webkit"),
+          said = () => p.textContent('[data-id="q"] .guess p'),
+          spots = () => p.evaluate(() => JSON.stringify([...(window as any).board.atlas.spots])),
+          before = await spots();
+        expect(await said()).toBe("What do you think?");
+        expect(await p.content()).not.toContain("Each has its own");
+        await p.click('[data-id="q"] [data-g="2"]');
+        expect(await said()).toBe("That is the other. It's one. Each has its own. Again");
+        expect(await p.locator('[data-id="q"] .yes').textContent()).toBe("one");
+        expect(await p.locator('[data-id="q"] .no').textContent()).toBe("three");
+        await p.click('[data-id="q"] [data-g="-1"]');
+        expect(await said()).toBe("What do you think?");
+        await p.click('[data-id="q"] [data-g="0"]');
+        expect(await said()).toBe("Yes. Each has its own. Again");
+        await p.waitForFunction(() => (window as any).board.board.things.get("q").guesses?.robin.length === 2);
+        expect(load(b).board.things.get("q")!.guesses).toEqual({ robin: [2, 0] });
+        expect(await spots()).toBe(before);
+        await p.reload();
+        await p.waitForSelector('[data-id="q"] .told');
+        expect(await said()).toBe("Yes. Each has its own. Again");
+        expect(p.errors).toEqual([]);
+        await p.close();
+      },
+    );
+
+    test.concurrent("the menu stays as it is under a finger, and keeps what was chosen, when the other boards come in", async () => {
+      const b = engine + "-menu",
+        others = [engine + "-menu-one", engine + "-menu-two"];
+      for (const x of [b, others[0]]) write(x, "[a] A thing", me);
+      const p = await open(b),
+        go = p.locator("#menu button", { hasText: others[0] });
+      // (the boards it hears of are this check's own: the checks beside it write to theirs all the time)
+      const heard = [b, others[0]].map((name) => ({ name, at: 1, yours: 0 }));
+      await p.route("**/api/boards", (r) => r.fulfill({ json: heard }));
+      const hear = async () => {
+        const came = p.waitForResponse("**/api/boards");
+        await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await came;
+        await p.waitForTimeout(300);
+      };
+      await p.keyboard.press("/");
+      await p.fill("#menu input", "menu");
+      await hear();
+      // (the same boards again: nothing is drawn anew)
+      await go.evaluate((x) => ((window as any).was = x));
+      const same = () => go.evaluate((x) => x === (window as any).was);
+      await hear();
+      expect(await same()).toBe(true);
+      // another board comes in while they press
+      const r = (await go.boundingBox())!;
+      await p.mouse.move(r.x + 20, r.y + r.height / 2);
+      await p.mouse.down();
+      heard.push({ name: others[1], at: 2, yours: 0 });
+      await hear();
+      expect(await same()).toBe(true);
+      await p.mouse.up();
+      await p.waitForURL(`**/${others[0]}`);
       await p.close();
     });
 

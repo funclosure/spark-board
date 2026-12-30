@@ -129,6 +129,25 @@ describe("the language", () => {
     expect((r.board.things.get("r")!.body as any).rows[0].n).toBe(1200);
     expect((r.board.things.get("h")!.body as any).html).toBe("<p>hi</p>");
   });
+  test("code keeps its shape, however far in its fence stands", () => {
+    const code = "def f():\n  n = 0\n\n  return n",
+      at = (fence: number, by: number) =>
+        [
+          `[c${fence}${by}] try Code`,
+          " ".repeat(fence) + "```py",
+          ...code.split("\n").map((l) => l && " ".repeat(by) + l),
+          " ".repeat(fence) + "```",
+        ].join("\n");
+    // (as far in as its fence, further left than it, further in)
+    for (const [fence, by, off] of [
+      [0, 0, 0],
+      [4, 4, 0],
+      [2, 0, 0],
+      [4, 1, 0],
+      [2, 4, 2],
+    ])
+      expect((w(at(fence, by)).board.things.get(`c${fence}${by}`)!.body as any).text).toBe(code.replace(/^(?=.)/gm, " ".repeat(off)));
+  });
   test("loops are refused", () => {
     w(SEED);
     expect(w("move store -> sqlite").slips.length).toBe(1);

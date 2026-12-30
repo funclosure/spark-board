@@ -18,6 +18,7 @@ It is a mind map that lays itself out. What matters most stands highest, and the
 - **It shows what stands now,** not the conversation. What was said on the way goes behind the thing it was about, one tap away.
 - **A branch that grows big gets a page,** a map of its own. One line stays behind and opens it.
 - **It asks you** only what you alone can say, and waits.
+- **It's good to learn on.** Notes point at the lines of a piece of code, a tap on a line asks about that one, and a question can let you guess before it tells.
 - **It's yours.** Your board is a private artifact in your own Claude account. Nobody else sees it unless you share it.
 
 ## Get one

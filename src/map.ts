@@ -6,6 +6,7 @@ import {
   empty,
   glance,
   leaves,
+  linesOf,
   replay,
   view,
   wide,
@@ -29,6 +30,7 @@ export interface Spot {
   /** what it hangs from on the map, when what it grew from is gathered */ of?: string;
   /** gathered: a dot in the row under this thing. It has no words from here, so it takes no room for them */ in?: string;
   /** how high the row of dots at its foot is */ row?: number;
+  /** it points at lines of the code it hangs from: how far below the middle of that thing they are */ aim?: number;
 }
 /** the row of dots under a thing */
 const DOT = 11;
@@ -50,14 +52,15 @@ export const MOST = { w: 1000, h: 900 },
     w: Math.max(80, Math.min(MOST.w, b.w ?? 340)),
     h: Math.max(40, Math.min(MOST.h, b.h ?? 260)),
   });
-/** what of a long list the map shows; the panel has all of it */
-export function start(b: Body): { body: Body; left: string } {
+/** what of a long list the map shows; the panel has all of it. Of a code at least as many lines as something points at */
+export function start(b: Body, least = 0): { body: Body; left: string } {
   const cut = (n: number, most: number, one: string) => (n > most + 3 ? { n: most, left: `${n - most} more ${one}` } : null);
   if (b.t === "code") {
     const l = b.text.split("\n"),
-      c = cut(l.length, 14, "lines");
+      c = cut(l.length, Math.min(80, Math.max(14, least)), "lines");
     if (c) return { body: { ...b, text: l.slice(0, c.n).join("\n") }, left: c.left };
-    if (b.text.length > 1400) return { body: { ...b, text: b.text.slice(0, 1200) + " …" }, left: `${b.text.length - 1200} more letters` };
+    if (b.text.length > 1400 && !least)
+      return { body: { ...b, text: b.text.slice(0, 1200) + " …" }, left: `${b.text.length - 1200} more letters` };
   }
   if (b.t === "table") {
     const c = cut(b.rows.length - 1, 9, "rows");
@@ -69,8 +72,14 @@ export function start(b: Body): { body: Body; left: string } {
   }
   return { body: b, left: "" };
 }
-export function bodySize(whole: Body, b?: Board): { w: number; h: number } {
-  const { body, left } = start(whole),
+/** the last line of a code that something points at */
+export const reach = (b: Board, t: Thing): number => {
+  let n = 0;
+  if (t.body?.t === "code") for (const x of b.things.values()) if (x.parent === t.id && x.lines) n = Math.max(n, x.lines[1]);
+  return n;
+};
+export function bodySize(whole: Body, b?: Board, least = 0): { w: number; h: number } {
+  const { body, left } = start(whole, least),
     s = sizeOne(body, b);
   return left ? { w: s.w, h: s.h + 24 } : s;
 }
@@ -96,11 +105,88 @@ function sizeOne(b: Body, on?: Board): { w: number; h: number } {
     const { w, h } = tableShape(b.rows, on);
     return { w, h };
   }
-  const lines = b.text.replace(/\t/g, "  ").split("\n");
-  return {
-    w: Math.min(440, Math.max(180, Math.max(...lines.map(wide)) * 7.8 + 26)),
-    h: lines.reduce((n, l) => n + Math.max(1, Math.ceil((wide(l) * 7.8) / 414)), 0) * 19.5 + 22,
-  };
+  if (b.t === "guess") {
+    const { w, h } = guessShape(b, on);
+    return { w, h };
+  }
+  const { w, h } = codeShape(b.text);
+  return { w, h };
+}
+/** a letter of code, and a line of it. The page draws it with these very sizes, so what points at a line meets it */
+export const CODE = { em: 7.8, line: 19.5, x: 12, y: 10 };
+/** how a code is laid out: the room for its numbers, and where each line begins, counted in lines (a long one goes on below). A browser
+ *  would break those at places of its own, so it is said here where: `cuts`, and how far in what follows begins */
+export function codeShape(text: string): { w: number; h: number; gut: number; at: number[]; lines: { cuts: number[]; hang: number }[] } {
+  const l = text.replace(/\t/g, "  ").split("\n"),
+    gut = l.length > 1 ? String(l.length).length * CODE.em + 12 : 0,
+    long = Math.max(...l.map(wide)) * CODE.em,
+    w = Math.min(460, Math.max(180, long + gut + CODE.x * 2 + 2)),
+    at = [0];
+  const lines = l.map((x) => broken(x, Math.floor((w - gut - CODE.x * 2) / CODE.em + 0.01)));
+  for (const { cuts } of lines) at.push(at.at(-1)! + cuts.length + 1);
+  return { w: Math.ceil(w), h: at.at(-1)! * CODE.line + CODE.y * 2, gut, at, lines };
+}
+/** a long line of code goes on after a space, or else after a sign, or wherever it must */
+function broken(line: string, cols: number): { cuts: number[]; hang: number } {
+  const hang = Math.min(line.search(/\S|$/) + 2, cols >> 1),
+    cuts: number[] = [];
+  let from = 0, // (where this row begins, and how full it is)
+    n = 0,
+    best = 0, // (the last good place in it, and how good that is)
+    good = 0,
+    i = 0;
+  if (wide(line) <= cols) return { cuts, hang };
+  for (const c of line) {
+    const k = /[\p{M}\u200d]/u.test(c) || line[i - 1] === "\u200d" ? 0 : wide(c);
+    if (k && c !== " " && n + k > cols && i > from) {
+      const cut = best > from ? best : i;
+      cuts.push(cut);
+      n = hang + wide(line.slice(cut, i));
+      from = cut;
+      best = good = 0;
+    }
+    n += k;
+    i += c.length;
+    // (only in the second half of a row, or half of it would stay empty)
+    const now = n < cols / 2 ? 0 : c === " " ? 2 : /[,;:)(\]}[{|&/.=+?-]/.test(c) ? 1 : 0;
+    if (now && now >= good) [best, good] = [i, now];
+  }
+  return { cuts: cuts.filter((x) => x < line.trimEnd().length), hang };
+}
+/** how a guess is laid out: side by side where they are short, and below them room for the longest answer, so nothing moves when it shows */
+export function guessShape(
+  b: Extract<Body, { t: "guess" }>,
+  on?: Board,
+): { w: number; h: number; cols: number; rows: number[]; say: number } {
+  const em = 14 * 1.04,
+    w = 300,
+    told = (s: string) => (on ? spoken(on, s) : s),
+    long = Math.max(...b.choices.map((c) => ems(told(c.text)) * em)),
+    n = b.choices.length,
+    cols = n === 1 ? 1 : ([n, n === 4 ? 2 : 1].find((k) => k < 5 && long + 20 <= (w - 8 * (k - 1)) / k) ?? 1),
+    rows = Array.from({ length: Math.ceil(n / cols) }, (_, i) =>
+      cols > 1 || n === 1 ? 38 : 18 + 20 * wrap(told(b.choices[i].text), (w - 26) / em).n,
+    ),
+    say = Math.max(...b.choices.map((_, i) => wrap(told(answer(b, i)) + " Again", w / em).n));
+  return { w, cols, rows, say, h: rows.reduce((a, x) => a + x + 8, 0) + say * 20 };
+}
+/** what someone hears who has chosen that one */
+export function answer(b: Extract<Body, { t: "guess" }>, n: number): string {
+  const right = b.choices[b.right],
+    end = (s?: string) => (!s ? "" : /[.!?…。！？」)`]$/.test(s) ? s : s + "."),
+    why = end(b.choices[n].why);
+  // (why it isn't that one comes before what it is, or it reads as if it spoke of the right one)
+  return (
+    b.choices.length === 1
+      ? [end(right.text), why]
+      : n === b.right
+        ? ["Yes.", why]
+        : ems(right.text) < 12
+          ? [why, `It's ${end(right.text)}`, end(right.why)]
+          : ["Not quite.", why, end(right.why)]
+  )
+    .filter(Boolean)
+    .join(" ");
 }
 /** how a table is laid out: its columns share the width by what they hold, and the page draws it with these very widths */
 export function tableShape(raw: string[][], on?: Board): { w: number; h: number; cols: number[] } {
@@ -233,14 +319,16 @@ export function sizeOf(b: Board, t: Thing, tier: number, past: 0 | 1 | 2 = 0): {
           ? AS.talk + AS.gap.repeat(String(t.talk.length).length)
           : ""),
     // (a table may name other things, whose words may change)
+    least = past === 2 ? 0 : reach(b, t),
     as =
-      t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("[")))
+      least +
+      (t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("[")))
         ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c))))
-        : said;
+        : said);
   if (t.away && past !== 2) return withAway(sizeOf(b, { ...t, away: undefined }, tier, past), t.away);
   let l = sizes.get(t);
   if (l?.as !== as) sizes.set(t, (l = { as, l: [] }));
-  return (l!.l[tier * 3 + past] ??= reckon(b, t, said, tier, past));
+  return (l!.l[tier * 3 + past] ??= reckon(b, t, said, tier, past, least));
 }
 /** under the words of a thing stands the page that something it is tied to is on */
 const withAway = (s: { w: number; h: number }, l: NonNullable<Thing["away"]>) => ({
@@ -248,12 +336,12 @@ const withAway = (s: { w: number; h: number }, l: NonNullable<Thing["away"]>) =>
   h: s.h + 19,
 });
 export const awayName = (l: NonNullable<Thing["away"]>) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
-function reckon(b: Board, t: Thing, said: string, tier: number, past: 0 | 1 | 2): { w: number; h: number } {
+function reckon(b: Board, t: Thing, said: string, tier: number, past: 0 | 1 | 2, least: number): { w: number; h: number } {
   const k = TYPE[tier],
     glyph = GLYPHED.has(t.kind) ? 18 : 0,
     em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1),
     l = wrap(said, k.wide / em, true),
-    full = past < 2 && t.body ? bodySize(t.body, b) : undefined,
+    full = past < 2 && t.body ? bodySize(t.body, b, least) : undefined,
     k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1,
     body = full && { w: full.w * k0, h: full.h * k0 };
   return {
@@ -367,6 +455,13 @@ export class Atlas {
     this.land = ground(whole, this.people, this.leaf);
     // What matters little shows no words from afar, so it takes no room for them: two and more of those under a thing are gathered into one
     // row of dots at its foot, and what grew from them hangs from that thing. (One alone may as well say what it says)
+    // (what points at lines of a code that is shown stands beside it, at their height: `aim`, once the sizes are known)
+    const points = new Map<string, NonNullable<ReturnType<typeof linesOf>>>(),
+      aim = new Map<string, number>();
+    for (const t of b.things.values()) {
+      const l = t.lines && t.holds === undefined ? linesOf(b, t) : null;
+      if (l && this.land.get(l.of.id)!.past !== 2) points.set(t.id, l);
+    }
     const small = new Set<string>(),
       rows = new Map<string, string[]>(),
       holder = (id: string) => {
@@ -376,7 +471,8 @@ export class Atlas {
       };
     for (const t of b.things.values()) {
       const g = this.land.get(t.id)!;
-      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined) small.add(t.id);
+      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined && !points.has(t.id))
+        small.add(t.id);
     }
     for (const t of b.things.values())
       if (!small.has(t.id)) {
@@ -414,6 +510,15 @@ export class Atlas {
         ...(row && { row }),
       });
     }
+    for (const [id, { of, lines }] of points) {
+      const g = this.land.get(of.id)!,
+        { at } = codeShape((start(of.body!, reach(whole, of)).body as { text: string }).text),
+        words = sizeOf(whole, of, g.tier, 2).h - PAD.y;
+      aim.set(
+        id,
+        Math.round((g.put ? 14 : 0) + words + 8 + CODE.y + ((at[lines[0] - 1] + at[lines[1]]) / 2) * CODE.line - size.get(of.id)!.h / 2),
+      );
+    }
     const mine = new Map<string, Thing[]>(),
       own = (id: string): Thing[] => {
         let l = mine.get(id);
@@ -424,9 +529,11 @@ export class Atlas {
     // further out; those have theirs beside them; and from there on it's beneath again. This shape fits a screen best
     const tree = (id: string, sx: number, sy: number, deep: number): Box[] => {
       const me = { ...size.get(id)!, dir: sx },
-        k = own(id);
-      if (!k.length) return [me];
-      if (deep === 2) {
+        beside = notes(id, sx, deep),
+        k = own(id).filter((x) => !aim.has(x.id) || x.parent !== id),
+        /** how far what is under it has to keep from its middle */ low = Math.max(me.h / 2, ...beside.map((q) => q.y * sy + q.h / 2));
+      if (!k.length) return [me, ...beside];
+      if (deep === 2 && !beside.length) {
         const l = stack(k, sx, 1, me.w / 2 + 34, deep + 1),
           h = l.filter((q) => k.some((x) => x.id === q.id)),
           mid = (h[0].y + h.at(-1)!.y) / 2;
@@ -437,7 +544,7 @@ export class Atlas {
         under = (k: Thing[], x0: number) => {
           const l = stack(k, sx, sy, x0, deep + 1),
             edge = Math.min(...l.map((q) => q.y * sy - q.h / 2));
-          for (const q of l) q.y += sy * (me.h / 2 + 5 - edge);
+          for (const q of l) q.y += sy * (low + 5 - edge);
           return l;
         };
       // (a long branch goes on in a second column, further out)
@@ -445,7 +552,7 @@ export class Atlas {
       for (const [c, col] of (deep === 1
         ? this.fold(id, k, (l) => {
             const s = under(l, x0);
-            return { w: Math.max(...s.map((q) => q.x * sx + q.w / 2)) - x0, h: Math.max(...s.map((q) => q.y * sy + q.h / 2)) - me.h / 2 };
+            return { w: Math.max(...s.map((q) => q.x * sx + q.w / 2)) - x0, h: Math.max(...s.map((q) => q.y * sy + q.h / 2)) - low };
           })
         : [k]
       ).entries()) {
@@ -455,7 +562,40 @@ export class Atlas {
         out.push(...l);
         x0 = Math.max(me.w / 2 + 4, ...out.map((q) => q.x * sx + q.w / 2)) + AIR.col;
       }
-      return out;
+      return [...out, ...beside];
+    };
+    /** what points at lines of a code: in their order, each as near to its lines as the others allow */
+    const notes = (id: string, sx: number, deep: number): Box[] => {
+      const l = own(id)
+        .filter((x) => aim.has(x.id) && x.parent === id)
+        .sort((x, y) => x.lines![0] - y.lines![0] || x.lines![1] - y.lines![1] || x.born - y.born);
+      if (!l.length) return [];
+      const x0 = size.get(id)!.w / 2 + 46,
+        // (where each would stand if they stood close together, with its lines at 0; those that would push each other share what is missing)
+        block: { at: number; n: number }[] = [];
+      let y = 0;
+      const all = l.map((k) => {
+        const t = tree(k.id, sx, 1, Math.max(2, deep + 1)),
+          top = Math.min(...t.map((q) => q.y - q.h / 2));
+        const at = y - top;
+        y = at + Math.max(...t.map((q) => q.y + q.h / 2)) + 10;
+        block.push({ at: aim.get(k.id)! - at, n: 1 });
+        while (block.length > 1 && block.at(-2)!.at > block.at(-1)!.at) {
+          const b = block.pop()!,
+            a = block.pop()!;
+          block.push({ at: (a.at * a.n + b.at * b.n) / (a.n + b.n), n: a.n + b.n });
+        }
+        return { t, at };
+      });
+      const by = block.flatMap((b) => Array<number>(b.n).fill(b.at));
+      return all.flatMap(({ t, at }, i) => {
+        const x = sx * (x0 + t[0].w / 2);
+        for (const q of t) {
+          q.x += x;
+          q.y += at + by[i];
+        }
+        return t;
+      });
     };
     /** one after another, outward, each as near to the last as what they hold allows */
     const stack = (l: Thing[], sx: number, sy: number, x0: number, deep: number): Box[] => {
@@ -490,7 +630,7 @@ export class Atlas {
     this.centre = main?.t.id ?? ""; // (it stays the middle, unless another has twice as much)
     const is = (k: string): string => {
         const z = size.get(k)!;
-        return `${k} ${z.w} ${z.h}(${own(k)
+        return `${k} ${z.w} ${z.h}${aim.has(k) ? "@" + aim.get(k) : ""}(${own(k)
           .map((x) => is(x.id))
           .join()})`;
       },
@@ -528,14 +668,23 @@ export class Atlas {
         this.had.set(id, { is: now, boxes: l.map((q) => ({ ...q })) });
         return l;
       },
-      star = (i: Isle, p: { x: number; y: number }, way: Way | null) =>
-        this.around(
-          size.get(i.t.id)!,
-          own(i.t.id).map((k) => k.id),
+      star = (i: Isle, p: { x: number; y: number }, way: Way | null) => {
+        const me = size.get(i.t.id)!,
+          beside = notes(i.t.id, 1, 1),
+          on = beside.length ? (way?.(beside, 0, 0, 1) ?? 0) : 0;
+        for (const q of beside) q.y += on;
+        // (what grows from it keeps above and below what stands beside it)
+        const [, ...rest] = this.around(
+          { ...me, h: 2 * Math.max(me.h / 2, ...beside.map((q) => Math.abs(q.y) + q.h / 2)) },
+          own(i.t.id)
+            .filter((k) => !aim.has(k.id) || k.parent !== i.t.id)
+            .map((k) => k.id),
           (k, sx, sy) => tree(k, sx, sy, 1),
           (q) => near.hit([q], p.x, p.y, 8),
           way,
         );
+        return [{ ...me }, ...beside, ...rest];
+      };
     // First the centres that stay: the middle one, and those someone put down. Then the branches someone put down. Then what grows around
     // those centres, each branch past whatever stands in its way. And the other islands where there's room for the whole of them
     const stay = [...(main ? [main] : []), ...turns(isles.filter((i) => i.t.pin && !i.t.parent))],
@@ -603,7 +752,23 @@ export class Atlas {
           of = q && parent && holder(id);
         if (!q) return dots.has(id) ? [[id, dots.get(id)!] as const] : [];
         const { x, y, w, h, tier, dir, over, row } = q;
-        return [[id, { x, y, w, h, tier, dir, ...(over && { over }), ...(row && { row }), ...(of && of !== parent && { of }) }] as const];
+        return [
+          [
+            id,
+            {
+              x,
+              y,
+              w,
+              h,
+              tier,
+              dir,
+              ...(over && { over }),
+              ...(row && { row }),
+              ...(aim.has(id) && { aim: aim.get(id) }),
+              ...(of && of !== parent && { of }),
+            },
+          ] as const,
+        ];
       }),
     );
   }

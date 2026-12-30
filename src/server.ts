@@ -312,16 +312,20 @@ export function serve(o: {
       ws.send(JSON.stringify(v));
       sent = Date.now();
     };
+    // (what was written goes before who is on what: "Claude is done" must not come before what it did)
     const tick = () => {
+      let news = false;
       if (tock++ % 5 === 0) {
         const l = listeners(name).join(",") || (o.answers && !ready() ? "Claude" : ""),
           k = JSON.stringify(taken(name));
-        if (l !== ears || k !== on) {
-          ears = l;
-          on = k;
-          if (n) send({ ears, on: JSON.parse(on) });
-        }
+        news = n > 0 && (l !== ears || k !== on);
+        ears = l;
+        on = k;
       }
+      grown();
+      if (news) send({ ears, on: JSON.parse(on) });
+    };
+    const grown = () => {
       let s = 0;
       try {
         s = statSync(file).size;

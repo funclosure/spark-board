@@ -24,6 +24,7 @@ function apply(b, op, e) {
       rests: op.rests ?? [],
       src: op.src ?? [],
       body: op.body,
+      ...op.lines && { lines: op.lines },
       state: "",
       why: "",
       lift: op.lift ?? 0,
@@ -70,12 +71,19 @@ function apply(b, op, e) {
       text: op.text,
       ...op.more && { more: op.more },
       ...op.body && { body: op.body },
+      ...op.lines && { lines: op.lines },
       by: e.by,
       at: e.at,
       n: b.n
     };
     b.things.set(t.id, { ...t, n: b.n, nBy: e.by, hand: hand(t), talk: [...t.talk, said] });
     b.aka.set(op.name, t.id);
+    return true;
+  }
+  if (op.op === "guess") {
+    if (t.body?.t !== "guess" || !t.body.choices[op.n])
+      return false;
+    b.things.set(t.id, { ...t, guesses: { ...t.guesses, [e.by]: [...t.guesses?.[e.by] ?? [], op.n] } });
     return true;
   }
   if (op.op === "fold") {
@@ -108,14 +116,28 @@ function apply(b, op, e) {
     next.more = op.more;
   if (op.kind)
     next.kind = op.kind;
-  if (op.parent !== undefined)
+  if (op.parent !== undefined && op.parent !== t.parent) {
     next.parent = op.parent;
+    delete next.lines;
+  }
   if (op.rests)
     next.rests = op.rests;
   if (op.src)
     next.src = op.src;
-  if (op.body)
+  if (op.lines)
+    next.lines = op.lines;
+  if (op.body) {
     next.body = op.body;
+    delete next.guesses;
+    if (t.body?.t === "code") {
+      const was = t.body.text, now = op.body.t === "code" ? op.body.text : null, moved = (x) => ({ ...x, lines: now === null ? undefined : follow(was, now, x.lines) });
+      for (const x of b.things.values())
+        if (x.parent === t.id && x.lines)
+          b.things.set(x.id, moved(x));
+      if (t.talk.some((s) => s.lines && !s.of))
+        next.talk = t.talk.map((s) => s.lines && !s.of ? moved(s) : s);
+    }
+  }
   if (op.lift !== undefined)
     next.lift = Math.max(-2, Math.min(3, op.lift));
   if (op.to !== undefined) {
@@ -162,7 +184,7 @@ function leave(b, id, into) {
       continue;
     b.things.set(t.id, {
       ...t,
-      ...t.parent === id && { parent: into },
+      ...t.parent === id && { parent: into, lines: undefined },
       ...t.rests.includes(id) && { rests: [...new Set(t.rests.map((r) => r === id ? into : r))].filter((r) => r !== t.id) },
       ...said && { text: to(t.text), ...t.more && { more: to(t.more) }, why: to(t.why) }
     });
@@ -298,6 +320,40 @@ function replay(log, upTo = log.length) {
   }
   return b;
 }
+function follow(was, now, [a, z]) {
+  const o = was.split(`
+`).map((l) => l.trimEnd()), n = now.split(`
+`).map((l) => l.trimEnd());
+  let head = 0, tail = 0;
+  while (head < o.length && head < n.length && o[head] === n[head])
+    head++;
+  while (tail < o.length - head && tail < n.length - head && o.at(-1 - tail) === n.at(-1 - tail))
+    tail++;
+  const at = (l) => {
+    if (l <= head)
+      return l;
+    if (l > o.length - tail)
+      return l + n.length - o.length;
+    let best = 0;
+    for (let i = head + 1;i <= n.length - tail; i++)
+      if (n[i - 1].trim() === o[l - 1].trim() && (!best || Math.abs(i - l) < Math.abs(best - l)))
+        best = i;
+    return best || Math.max(1, Math.min(l, n.length - tail));
+  }, l = [at(a), at(z)];
+  return [Math.min(...l), Math.max(...l)];
+}
+function linesOf(b, t) {
+  const of = t.lines && t.parent !== null ? b.things.get(t.parent) : undefined;
+  return of?.body?.t === "code" ? linesIn(of, t.lines) : null;
+}
+function linesIn(of, [a, z]) {
+  if (of.body?.t !== "code")
+    return null;
+  const l = of.body.text.split(`
+`), text = l.slice(a - 1, z).map((x) => x.trim()).filter(Boolean).join(" ");
+  return a >= 1 && a <= z && a <= l.length ? { of, lines: [a, Math.min(z, l.length)], text } : null;
+}
+var atLines = ([a, z]) => a === z ? `line ${a}` : `lines ${a}-${z}`;
 function path(b, id) {
   const p = [];
   while (id && !p.includes(id)) {
@@ -444,7 +500,7 @@ function spoke(t) {
 }
 function asked(b, sure = firmness(b)) {
   const kids = childrenOf(b), said = (id, by) => kids(id).some((k) => k.by === by || said(k.id, by));
-  return [...b.things.values()].filter((t) => t.to && !t.state && sure.get(t.id).sure !== "settled" && !spoke(t) && !trunk(b, t.id).some((i) => b.things.get(i).state === "dropped") && !said(t.id, t.to));
+  return [...b.things.values()].filter((t) => t.to && !t.state && !t.guesses?.[t.to] && sure.get(t.id).sure !== "settled" && !spoke(t) && !trunk(b, t.id).some((i) => b.things.get(i).state === "dropped") && !said(t.id, t.to));
 }
 function past(b, sure = firmness(b), leaf) {
   const out = new Set;
@@ -630,15 +686,15 @@ var pageSize = (b) => ({
   w: Math.max(80, Math.min(MOST.w, b.w ?? 340)),
   h: Math.max(40, Math.min(MOST.h, b.h ?? 260))
 });
-function start(b) {
+function start(b, least = 0) {
   const cut = (n, most, one) => n > most + 3 ? { n: most, left: `${n - most} more ${one}` } : null;
   if (b.t === "code") {
     const l = b.text.split(`
-`), c = cut(l.length, 14, "lines");
+`), c = cut(l.length, Math.min(80, Math.max(14, least)), "lines");
     if (c)
       return { body: { ...b, text: l.slice(0, c.n).join(`
 `) }, left: c.left };
-    if (b.text.length > 1400)
+    if (b.text.length > 1400 && !least)
       return { body: { ...b, text: b.text.slice(0, 1200) + " …" }, left: `${b.text.length - 1200} more letters` };
   }
   if (b.t === "table") {
@@ -653,8 +709,17 @@ function start(b) {
   }
   return { body: b, left: "" };
 }
-function bodySize(whole, b) {
-  const { body, left } = start(whole), s = sizeOne(body, b);
+var reach = (b, t) => {
+  let n = 0;
+  if (t.body?.t === "code") {
+    for (const x of b.things.values())
+      if (x.parent === t.id && x.lines)
+        n = Math.max(n, x.lines[1]);
+  }
+  return n;
+};
+function bodySize(whole, b, least = 0) {
+  const { body, left } = start(whole, least), s = sizeOne(body, b);
   return left ? { w: s.w, h: s.h + 24 } : s;
 }
 function sizeOne(b, on) {
@@ -679,12 +744,51 @@ function sizeOne(b, on) {
     const { w, h } = tableShape(b.rows, on);
     return { w, h };
   }
-  const lines = b.text.replace(/\t/g, "  ").split(`
-`);
-  return {
-    w: Math.min(440, Math.max(180, Math.max(...lines.map(wide)) * 7.8 + 26)),
-    h: lines.reduce((n, l) => n + Math.max(1, Math.ceil(wide(l) * 7.8 / 414)), 0) * 19.5 + 22
-  };
+  if (b.t === "guess") {
+    const { w, h } = guessShape(b, on);
+    return { w, h };
+  }
+  const { w, h } = codeShape(b.text);
+  return { w, h };
+}
+var CODE = { em: 7.8, line: 19.5, x: 12, y: 10 };
+function codeShape(text) {
+  const l = text.replace(/\t/g, "  ").split(`
+`), gut = l.length > 1 ? String(l.length).length * CODE.em + 12 : 0, long = Math.max(...l.map(wide)) * CODE.em, w = Math.min(460, Math.max(180, long + gut + CODE.x * 2 + 2)), at = [0];
+  const lines = l.map((x) => broken(x, Math.floor((w - gut - CODE.x * 2) / CODE.em + 0.01)));
+  for (const { cuts } of lines)
+    at.push(at.at(-1) + cuts.length + 1);
+  return { w: Math.ceil(w), h: at.at(-1) * CODE.line + CODE.y * 2, gut, at, lines };
+}
+function broken(line, cols) {
+  const hang = Math.min(line.search(/\S|$/) + 2, cols >> 1), cuts = [];
+  let from = 0, n = 0, best = 0, good = 0, i = 0;
+  if (wide(line) <= cols)
+    return { cuts, hang };
+  for (const c of line) {
+    const k = /[\p{M}\u200d]/u.test(c) || line[i - 1] === "‍" ? 0 : wide(c);
+    if (k && c !== " " && n + k > cols && i > from) {
+      const cut = best > from ? best : i;
+      cuts.push(cut);
+      n = hang + wide(line.slice(cut, i));
+      from = cut;
+      best = good = 0;
+    }
+    n += k;
+    i += c.length;
+    const now = n < cols / 2 ? 0 : c === " " ? 2 : /[,;:)(\]}[{|&/.=+?-]/.test(c) ? 1 : 0;
+    if (now && now >= good)
+      [best, good] = [i, now];
+  }
+  return { cuts: cuts.filter((x) => x < line.trimEnd().length), hang };
+}
+function guessShape(b, on) {
+  const em = 14 * 1.04, w = 300, told = (s) => on ? spoken(on, s) : s, long = Math.max(...b.choices.map((c) => ems(told(c.text)) * em)), n = b.choices.length, cols = n === 1 ? 1 : [n, n === 4 ? 2 : 1].find((k) => k < 5 && long + 20 <= (w - 8 * (k - 1)) / k) ?? 1, rows = Array.from({ length: Math.ceil(n / cols) }, (_, i) => cols > 1 || n === 1 ? 38 : 18 + 20 * wrap(told(b.choices[i].text), (w - 26) / em).n), say = Math.max(...b.choices.map((_, i) => wrap(told(answer(b, i)) + " Again", w / em).n));
+  return { w, cols, rows, say, h: rows.reduce((a, x) => a + x + 8, 0) + say * 20 };
+}
+function answer(b, n) {
+  const right = b.choices[b.right], end = (s) => !s ? "" : /[.!?…。！？」)`]$/.test(s) ? s : s + ".", why = end(b.choices[n].why);
+  return (b.choices.length === 1 ? [end(right.text), why] : n === b.right ? ["Yes.", why] : ems(right.text) < 12 ? [why, `It's ${end(right.text)}`, end(right.why)] : ["Not quite.", why, end(right.why)]).filter(Boolean).join(" ");
 }
 function tableShape(raw, on) {
   if (!raw.length)
@@ -765,21 +869,21 @@ function wrap(s, max, even = false) {
 var HEFT = [1.05, 1.025, 1.025, 1.045, 1.05];
 var sizes = new WeakMap;
 function sizeOf(b, t, tier, past = 0) {
-  const said = spoken(b, glance(t).head) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.holds !== undefined ? AS.leaf + AS.code.repeat(String(t.holds).length) : t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), as = t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said;
+  const said = spoken(b, glance(t).head) + (t.state === "settled" && !MARKED.has(t.kind) ? AS.mark : "") + (t.holds !== undefined ? AS.leaf + AS.code.repeat(String(t.holds).length) : t.talk.length ? AS.talk + AS.gap.repeat(String(t.talk.length).length) : ""), least = past === 2 ? 0 : reach(b, t), as = least + (t.body?.t === "table" && t.body.rows.some((r) => r.some((c) => c.includes("["))) ? said + JSON.stringify(t.body.rows.map((r) => r.map((c) => spoken(b, c)))) : said);
   if (t.away && past !== 2)
     return withAway(sizeOf(b, { ...t, away: undefined }, tier, past), t.away);
   let l = sizes.get(t);
   if (l?.as !== as)
     sizes.set(t, l = { as, l: [] });
-  return l.l[tier * 3 + past] ??= reckon(b, t, said, tier, past);
+  return l.l[tier * 3 + past] ??= reckon(b, t, said, tier, past, least);
 }
 var withAway = (s, l) => ({
   w: Math.max(s.w, Math.ceil(ems(awayName(l)) * 12 * 1.04) + 20 + PAD.x * 2),
   h: s.h + 19
 });
 var awayName = (l) => cut(l[0].name, NAMED) + (l.length > 1 ? ` +${l.length - 1}` : "");
-function reckon(b, t, said, tier, past) {
-  const k = TYPE[tier], glyph = GLYPHED.has(t.kind) ? 18 : 0, em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1), l = wrap(said, k.wide / em, true), full = past < 2 && t.body ? bodySize(t.body, b) : undefined, k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1, body = full && { w: full.w * k0, h: full.h * k0 };
+function reckon(b, t, said, tier, past, least) {
+  const k = TYPE[tier], glyph = GLYPHED.has(t.kind) ? 18 : 0, em = k.size * HEFT[tier] * (t.kind === "so" ? 1.04 : 1), l = wrap(said, k.wide / em, true), full = past < 2 && t.body ? bodySize(t.body, b, least) : undefined, k0 = past && full && t.body && (t.body.t === "html" || t.body.t === "image" || t.body.t === "svg") ? SMALL : 1, body = full && { w: full.w * k0, h: full.h * k0 };
   return {
     w: Math.ceil(Math.max(l.w * em + 3 + glyph, body?.w ?? 0) + PAD.x * 2),
     h: Math.ceil(l.n * k.size * LEAD + (body ? body.h + 10 : 0) + PAD.y * 2)
@@ -863,6 +967,12 @@ class Atlas {
   lay() {
     const whole = this.board, b = this.seen = view(whole, this.leaf), kids = childrenOf(b), size = new Map;
     this.land = ground(whole, this.people, this.leaf);
+    const points = new Map, aim = new Map;
+    for (const t of b.things.values()) {
+      const l = t.lines && t.holds === undefined ? linesOf(b, t) : null;
+      if (l && this.land.get(l.of.id).past !== 2)
+        points.set(t.id, l);
+    }
     const small = new Set, rows = new Map, holder = (id) => {
       let p = b.things.get(id).parent;
       while (p && small.has(p))
@@ -871,7 +981,7 @@ class Atlas {
     };
     for (const t of b.things.values()) {
       const g = this.land.get(t.id);
-      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined)
+      if (t.parent && !t.pin && g.tier === 0 && !g.put && (!t.body || g.past === 2) && t.holds === undefined && !points.has(t.id))
         small.add(t.id);
     }
     for (const t of b.things.values())
@@ -907,6 +1017,10 @@ class Atlas {
         ...row && { row }
       });
     }
+    for (const [id, { of, lines }] of points) {
+      const g = this.land.get(of.id), { at } = codeShape(start(of.body, reach(whole, of)).body.text), words = sizeOf(whole, of, g.tier, 2).h - PAD.y;
+      aim.set(id, Math.round((g.put ? 14 : 0) + words + 8 + CODE.y + (at[lines[0] - 1] + at[lines[1]]) / 2 * CODE.line - size.get(of.id).h / 2));
+    }
     const mine = new Map, own = (id) => {
       let l = mine.get(id);
       if (!l)
@@ -914,10 +1028,10 @@ class Atlas {
       return l;
     };
     const tree = (id, sx, sy, deep) => {
-      const me = { ...size.get(id), dir: sx }, k = own(id);
+      const me = { ...size.get(id), dir: sx }, beside = notes(id, sx, deep), k = own(id).filter((x) => !aim.has(x.id) || x.parent !== id), low = Math.max(me.h / 2, ...beside.map((q) => q.y * sy + q.h / 2));
       if (!k.length)
-        return [me];
-      if (deep === 2) {
+        return [me, ...beside];
+      if (deep === 2 && !beside.length) {
         const l = stack(k, sx, 1, me.w / 2 + 34, deep + 1), h = l.filter((q) => k.some((x) => x.id === q.id)), mid = (h[0].y + h.at(-1).y) / 2;
         for (const q of l)
           q.y -= mid;
@@ -926,13 +1040,13 @@ class Atlas {
       const out = [me], under = (k, x0) => {
         const l = stack(k, sx, sy, x0, deep + 1), edge = Math.min(...l.map((q) => q.y * sy - q.h / 2));
         for (const q of l)
-          q.y += sy * (me.h / 2 + 5 - edge);
+          q.y += sy * (low + 5 - edge);
         return l;
       };
       let x0 = 24 - me.w / 2;
       for (const [c, col] of (deep === 1 ? this.fold(id, k, (l) => {
         const s = under(l, x0);
-        return { w: Math.max(...s.map((q) => q.x * sx + q.w / 2)) - x0, h: Math.max(...s.map((q) => q.y * sy + q.h / 2)) - me.h / 2 };
+        return { w: Math.max(...s.map((q) => q.x * sx + q.w / 2)) - x0, h: Math.max(...s.map((q) => q.y * sy + q.h / 2)) - low };
       }) : [k]).entries()) {
         const l = under(col, x0), ids = new Set(col.map((t) => t.id));
         if (c) {
@@ -943,7 +1057,34 @@ class Atlas {
         out.push(...l);
         x0 = Math.max(me.w / 2 + 4, ...out.map((q) => q.x * sx + q.w / 2)) + AIR.col;
       }
-      return out;
+      return [...out, ...beside];
+    };
+    const notes = (id, sx, deep) => {
+      const l = own(id).filter((x) => aim.has(x.id) && x.parent === id).sort((x, y) => x.lines[0] - y.lines[0] || x.lines[1] - y.lines[1] || x.born - y.born);
+      if (!l.length)
+        return [];
+      const x0 = size.get(id).w / 2 + 46, block = [];
+      let y = 0;
+      const all = l.map((k) => {
+        const t = tree(k.id, sx, 1, Math.max(2, deep + 1)), top = Math.min(...t.map((q) => q.y - q.h / 2));
+        const at = y - top;
+        y = at + Math.max(...t.map((q) => q.y + q.h / 2)) + 10;
+        block.push({ at: aim.get(k.id) - at, n: 1 });
+        while (block.length > 1 && block.at(-2).at > block.at(-1).at) {
+          const b = block.pop(), a = block.pop();
+          block.push({ at: (a.at * a.n + b.at * b.n) / (a.n + b.n), n: a.n + b.n });
+        }
+        return { t, at };
+      });
+      const by = block.flatMap((b) => Array(b.n).fill(b.at));
+      return all.flatMap(({ t, at }, i) => {
+        const x = sx * (x0 + t[0].w / 2);
+        for (const q of t) {
+          q.x += x;
+          q.y += at + by[i];
+        }
+        return t;
+      });
     };
     const stack = (l, sx, sy, x0, deep) => {
       const out = [];
@@ -972,7 +1113,7 @@ class Atlas {
     this.centre = main?.t.id ?? "";
     const is = (k) => {
       const z = size.get(k);
-      return `${k} ${z.w} ${z.h}(${own(k).map((x) => is(x.id)).join()})`;
+      return `${k} ${z.w} ${z.h}${aim.has(k) ? "@" + aim.get(k) : ""}(${own(k).map((x) => is(x.id)).join()})`;
     }, sig = new Map(isles.map((i) => [i.t.id, is(i.t.id)])), same = (i) => !!this.had.get(i.t.id)?.is.endsWith("|" + sig.get(i.t.id)), pin = (i) => i.t.pin ? `${i.t.pin.x},${i.t.pin.y}` : "", fresh = (i) => this.at.get(i.t.id)?.pin !== pin(i), turns = (l) => [
       ...l.filter((i) => i.t.pin && fresh(i)),
       ...l.filter((i) => !(i.t.pin && fresh(i)) && same(i)),
@@ -991,7 +1132,13 @@ class Atlas {
       const l = grow();
       this.had.set(id, { is: now, boxes: l.map((q) => ({ ...q })) });
       return l;
-    }, star = (i, p, way) => this.around(size.get(i.t.id), own(i.t.id).map((k) => k.id), (k, sx, sy) => tree(k, sx, sy, 1), (q) => near.hit([q], p.x, p.y, 8), way);
+    }, star = (i, p, way) => {
+      const me = size.get(i.t.id), beside = notes(i.t.id, 1, 1), on = beside.length ? way?.(beside, 0, 0, 1) ?? 0 : 0;
+      for (const q of beside)
+        q.y += on;
+      const [, ...rest] = this.around({ ...me, h: 2 * Math.max(me.h / 2, ...beside.map((q) => Math.abs(q.y) + q.h / 2)) }, own(i.t.id).filter((k) => !aim.has(k.id) || k.parent !== i.t.id).map((k) => k.id), (k, sx, sy) => tree(k, sx, sy, 1), (q) => near.hit([q], p.x, p.y, 8), way);
+      return [{ ...me }, ...beside, ...rest];
+    };
     const stay = [...main ? [main] : [], ...turns(isles.filter((i) => i.t.pin && !i.t.parent))], place = new Map;
     for (const i of stay) {
       const me = { ...size.get(i.t.id) };
@@ -1050,7 +1197,23 @@ class Atlas {
       if (!q)
         return dots.has(id) ? [[id, dots.get(id)]] : [];
       const { x, y, w, h, tier, dir, over, row } = q;
-      return [[id, { x, y, w, h, tier, dir, ...over && { over }, ...row && { row }, ...of && of !== parent && { of } }]];
+      return [
+        [
+          id,
+          {
+            x,
+            y,
+            w,
+            h,
+            tier,
+            dir,
+            ...over && { over },
+            ...row && { row },
+            ...aim.has(id) && { aim: aim.get(id) },
+            ...of && of !== parent && { of }
+          }
+        ]
+      ];
     }));
   }
   fold(of, k, box) {
@@ -1427,6 +1590,83 @@ function flaws(y) {
   return out;
 }
 
+// web/code.ts
+var words2 = (s) => new Set(s.split(" "));
+var C = "break case continue default do else for goto if return switch while true false null";
+var JS = `${C} as async await catch class const debugger delete enum export extends finally from function get implements import in instanceof interface let new of private protected public readonly satisfies set static super this throw try type typeof undefined var void yield`;
+var WORDS = {
+  js: words2(JS),
+  py: words2("and as assert async await break class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield True False None self"),
+  swift: words2(`${C} actor any as associatedtype async await catch class defer deinit enum extension fallthrough fileprivate final func guard import in init inout internal is lazy let mutating nil open operator override private protocol public repeat rethrows self Self some static struct subscript super throw throws try typealias var weak where`),
+  go: words2(`${C} chan const defer fallthrough func go import interface iota map nil package range select struct type var`),
+  rs: words2(`${C} as async await const crate dyn enum extern fn impl in let loop match mod move mut pub ref self Self static struct super trait type unsafe use where`),
+  java: words2(`${C} abstract as assert boolean byte catch char class companion const data double enum extends final finally float fun implements import in instanceof int interface internal is lateinit let long namespace native new object open override package private protected public record sealed short static struct super suspend this throw throws try typealias using val var virtual void volatile when where`),
+  c: words2(`${C} auto bool catch char class const constexpr delete double enum explicit extern float friend inline int long mutable namespace new nullptr operator override private protected public register short signed sizeof static struct template this throw try typedef typename union unsigned using virtual void volatile`),
+  rb: words2("alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo require rescue retry return self super then true undef unless until when while yield"),
+  sh: words2("case do done elif else esac exit export fi for function if in local return set shift then trap unset until while"),
+  sql: words2("add all alter and as asc begin between by case commit constraint create cross default delete desc distinct drop else end exists foreign from full group having in index inner insert into is join key left like limit not null offset on or order outer primary references returning right rollback select set table then union unique update values view when where with"),
+  json: words2("true false null")
+};
+var SAME = {
+  ...Object.fromEntries("javascript jsx ts tsx mjs typescript".split(" ").map((x) => [x, "js"])),
+  ...Object.fromEntries("kotlin kt cs csharp dart scala groovy php".split(" ").map((x) => [x, "java"])),
+  ...Object.fromEntries("cpp c++ cc h hpp objc m glsl metal".split(" ").map((x) => [x, "c"])),
+  ...Object.fromEntries("bash zsh shell fish".split(" ").map((x) => [x, "sh"])),
+  ...Object.fromEntries("yaml yml toml jsonc json5".split(" ").map((x) => [x, "json"])),
+  python: "py",
+  golang: "go",
+  rust: "rs",
+  ruby: "rb",
+  css: "css",
+  scss: "css",
+  html: "html",
+  xml: "html",
+  svg: "html",
+  vue: "html",
+  lua: "lua"
+};
+var REMARK = {
+  py: "#.*",
+  rb: "#.*",
+  sh: "(?<![^\\s;])#.*",
+  json: "(?<!\\S)(?:#|\\/\\/).*",
+  sql: "--.*|\\/\\*[\\s\\S]*?\\*\\/",
+  lua: "--.*",
+  css: "\\/\\*[\\s\\S]*?\\*\\/",
+  html: "<!--[\\s\\S]*?-->"
+};
+var REST = "\\/\\/.*|\\/\\*[\\s\\S]*?\\*\\/";
+var TEXT = `"""[\\s\\S]*?"""|'''[\\s\\S]*?'''|"(?:\\\\.|[^"\\\\\\n])*"`;
+var LETTER = new Set(["rs", "c", "java", "swift", "go"]);
+var made = new Map;
+function painted2(text, lang, esc) {
+  const l = SAME[lang] ?? lang, own = WORDS[l];
+  if (!own && !REMARK[l])
+    return text.split(`
+`).map(esc);
+  let re = made.get(l);
+  if (!re)
+    made.set(l, re = new RegExp(`(${REMARK[l] ?? REST})|(${TEXT}|${LETTER.has(l) ? "'(?:\\\\.|[^'\\\\\\n])'" : "'(?:\\\\.|[^'\\\\\\n])*'"}${/^(js|go)$/.test(l) ? "|`(?:\\\\.|[^`\\\\])*`" : ""})|([\\p{L}_$][\\p{L}\\p{N}_$]*)|(\\d[\\w.]*)`, "gu"));
+  const out = [""], put = (s, of = "") => {
+    for (const [i, x] of s.split(`
+`).entries()) {
+      if (i)
+        out.push("");
+      if (x)
+        out[out.length - 1] += of ? `<span class="${of}">${esc(x)}</span>` : esc(x);
+    }
+  };
+  let i = 0;
+  for (const m of text.matchAll(re)) {
+    put(text.slice(i, m.index));
+    i = m.index + m[0].length;
+    const word = m[3] && own?.has(l === "sql" ? m[3].toLowerCase() : m[3]) && text[m.index - 1] !== ".";
+    put(m[0], m[1] ? "c-" : m[2] ? "s-" : m[4] ? "s-" : word ? "k-" : "");
+  }
+  put(text.slice(i));
+  return out;
+}
+
 // web/draw.ts
 var esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var brief = (s, n) => esc(cut(s, n));
@@ -1444,11 +1684,23 @@ function sketch(y, dark) {
     drawn.set(k, painted(y, hue, dark));
   return drawn.get(k);
 }
+var guessed = { who: "", now: new Map };
+var code = (y, whole) => {
+  const text = y.text.replace(/\u0001/g, "").replace(/\t/g, "  "), { gut, lines } = codeShape(text), cut = (l, i) => lines[i].cuts.reduceRight((l, at) => l.slice(0, at) + "\x01" + l.slice(at), l);
+  return `<pre class="code${whole ? "" : " set"}" style="--gut:${gut.toFixed(1)}px">${painted2(whole ? text : text.split(`
+`).map(cut).join(`
+`), y.lang, esc).map((l, i) => `<span class="ln" data-l="${i + 1}">${l.replaceAll("\x01", `
+` + " ".repeat(lines[i].hang)) || " "}</span>`).join("")}</pre>`;
+};
+function guess(b, t, y) {
+  const { cols, rows } = guessShape(y, b), now = guessed.now.get(`${t.id} ${stamp(y)}`), n = now === undefined ? t.guesses?.[guessed.who]?.at(-1) : now ?? undefined, one = y.choices.length === 1, is = (i) => n === undefined ? "" : i === y.right ? ' class="yes"' : i === n ? ' class="no"' : "";
+  return `<div class="fig guess${n === undefined ? "" : " told"}"><div class="among" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:${rows.map((h) => h + "px").join(" ")}">` + (one ? `<button data-g="0"${n === undefined ? "" : " disabled"}>Look</button>` : y.choices.map((c, i) => `<button data-g="${i}"${is(i)}${n === undefined ? "" : " disabled"} dir="auto">${rich(b, c.text)}</button>`).join("")) + `</div><p dir="auto">${n === undefined ? one ? "Think first, then look" : "What do you think?" : `${rich(b, answer(y, n))} <button data-g="-1">${one ? "Hide" : "Again"}</button>`}</p></div>`;
+}
 var named = (by) => by.slice(0, 1).toUpperCase() + by.slice(1);
 function shows(b, name, t, k = 1, whole = false) {
   if (!t.body)
     return "";
-  const { body: y, left } = whole ? { body: t.body, left: "" } : start(t.body), more = left ? `<p class="left">${left}</p>` : "";
+  const { body: y, left } = whole ? { body: t.body, left: "" } : start(t.body, reach(b, t)), more = left ? `<p class="left">${left}</p>` : "";
   if (y.t === "table") {
     const [h, ...r] = y.rows, num = h.map((_, i) => r.length > 0 && r.every((x) => /^[-+~≈$€£]?[\d.,]+\s*\S{0,4}$|^$|^[–-]$/.test(x[i]))), td = (c, i, k) => `<${k}${num[i] ? ' class="n-"' : ""}>${rich(b, c)}</${k}>`;
     return `<div class="fig"><table><colgroup>${tableShape(y.rows, b).cols.map((c) => `<col style="width:${c.toFixed(1)}px">`).join("")}</colgroup><thead><tr>${h.map((c, i) => td(c, i, "th")).join("")}</tr></thead><tbody>${r.map((x) => `<tr>${x.map((c, i) => td(c, i, "td")).join("")}</tr>`).join("")}</tbody></table>${more}</div>`;
@@ -1458,7 +1710,9 @@ function shows(b, name, t, k = 1, whole = false) {
     return `<div class="fig bars">${y.rows.map((r) => `<span>${esc(r.label)}</span><i><b style="width:${Math.max(0.5, Math.abs(r.n) / top * 100).toFixed(1)}%"></b></i><em>${r.n.toLocaleString("en")}${r.unit ? " " + esc(r.unit) : ""}</em>`).join("")}${more}</div>`;
   }
   if (y.t === "code")
-    return `<div class="fig"><pre>${esc(y.text)}</pre>${more}</div>`;
+    return `<div class="fig">${code(y, whole)}${more}</div>`;
+  if (y.t === "guess")
+    return guess(b, t, y);
   if (y.t === "image")
     return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || y.at && !whole ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(t.text)}" draggable="false"></div>`;
   if (y.t === "svg") {
@@ -1476,7 +1730,7 @@ function thread(b, name, t, all, busy) {
   ].sort((x, y) => x.at - y.at), few = all || l.length < 7 ? l : l.slice(-5);
   if (!l.length && !busy)
     return "";
-  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt2(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
+  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}${"lines" in s && s.lines ? `<small>${atLines(s.lines)}</small> ` : ""}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt2(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
 }
 function nodes(v) {
   const b = v.atlas.board, sure = firmness(b), wait = new Set(waiting(b, v.people).map((t) => t.id)), yours = new Set(asked(b, sure).filter((t) => t.to === v.people[0]).map((t) => t.id)), gone = (t) => v.atlas.land.get(t.id)?.past === 2, news = (t) => t.n >= v.newFrom && !v.people.includes(t.nBy), busy = (t) => v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean), inside = new Map([...v.atlas.seen.things.values()].some((t) => t.holds !== undefined) ? leaves(b).map((l) => [l.id, l.ids.map((i) => b.things.get(i))]) : []);
@@ -1673,7 +1927,12 @@ function compile(b, text, who, hooks, under) {
       let j = i + 1;
       while (j < lines.length && lines[j].trim() !== fence[1])
         j++;
-      const lead = lines[i].match(/^\s*/)[0], inner = lines.slice(i + 1, j).map((l) => l.startsWith(lead) ? l.slice(lead.length) : l.trimStart()).join(`
+      const own = lines.slice(i + 1, j), lead = own.reduce((least, l) => {
+        let n = 0;
+        while (n < least.length && l[n] === least[n])
+          n++;
+        return l.trim() ? least.slice(0, n) : least;
+      }, lines[i].match(/^\s*/)[0]), inner = own.map((l) => l.startsWith(lead) ? l.slice(lead.length) : l.trimStart()).join(`
 `);
       i = j;
       if (j === lines.length)
@@ -1686,11 +1945,16 @@ function compile(b, text, who, hooks, under) {
       if ("slip" in body)
         slip(from, body.slip);
       else
-        act({ op: "set", id: last, body: body.body }, last);
+        act({
+          op: "set",
+          id: last,
+          body: body.body,
+          ...body.body.t === "guess" && b.things.get(last).kind === "ask" && { kind: "show" }
+        }, last);
       continue;
     }
-    let to;
-    const line = raw.trim().replace(/^(?:[-•]|#{1,6})\s+/, "").replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
+    let to, lines0;
+    const over = stack.findLast((s) => s.indent < indent), code = hooks.plain ? undefined : codeOf(b, over ? over.id : ctx), line = (code ? raw.trim().replace(LINED, (_, a, z, rest) => (lines0 = [+a, +(z ?? a)], rest)) : raw.trim()).replace(/^(?:[-•]|#{1,6})\s+/, "").replace(/(^|\s)@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/gu, (all, a, n) => {
       if (!hooks.people?.includes(n.toLowerCase()))
         return all;
       to = n.toLowerCase();
@@ -1698,7 +1962,7 @@ function compile(b, text, who, hooks, under) {
     }).replace(/ {2,}/g, " ").trim().replace(/^((?:!{1,3}\s+|!{0,3}\[[^\]\s]{1,32}\]\s+){1,3})([a-z]+)(!{0,3})(:?\s+\S[\s\S]*)$/, (all, before, word, lift, rest) => {
       const l = word + rest, ids = before.match(/\[[^\]\s]+\]/g) ?? [], up = before.replace(/\[[^\]\s]+\]/g, "").match(/!+/)?.[0] ?? "";
       return (word === "try" || isKind(word)) && ids.length < 2 && !(ids[0] && b.things.has(ids[0].slice(1, -1).toLowerCase())) && !sentence(b, l, l.match(SHAPED), !ids.length && !!hooks.strict) ? `${word}${up || lift}${ids[0] ? " " + ids[0] : ""}${rest.replace(/^:/, "")}` : all;
-    }), m = line.match(SHAPED), first = m?.[1].toLowerCase() ?? "", known = (first === "try" || isKind(first)) && !!m[3]?.trim() && !sentence(b, line, m, !!hooks.strict) || VERBS.includes(first) && (hooks.strict || reads(b, first, m[3] ?? "", /^[A-Z]/.test(m[1]), indent > 0 && !!stack.length));
+    }), m = line.match(SHAPED), first = m?.[1].toLowerCase() ?? "", known = (first === "try" || isKind(first)) && !!m[3]?.trim() && !sentence(b, line, m, !!hooks.strict) || !lines0 && VERBS.includes(first) && (hooks.strict || reads(b, first, m[3] ?? "", /^[A-Z]/.test(m[1]), indent > 0 && !!stack.length));
     const bang = line.match(/^(!{1,3})\s*/);
     let verb = hooks.plain ? "note" : known ? first === "try" ? "show" : first : /[?？]$/.test(halves(line.split(/\s\|\s/)[0])[0]) ? "ask" : "idea";
     let lift = hooks.plain ? 0 : known ? m[2].length : bang?.[1].length ?? 0;
@@ -1730,6 +1994,8 @@ function compile(b, text, who, hooks, under) {
           rest = rest.slice(up[0].length);
         }
       }
+      if (code && !lines0)
+        rest = rest.replace(LINED, (_, a, z, rest) => (lines0 = [+a, +(z ?? a)], rest));
       const parts = rest.split(/\s\|\s/);
       rest = parts[0].trim();
       const on = sources(b, parts.slice(1), hooks);
@@ -1752,6 +2018,9 @@ function compile(b, text, who, hooks, under) {
         fail(`"${verb}" what? Indent it under the thing it speaks to`);
         continue;
       }
+      const at = lines0 && linesIn(code, lines0);
+      if (lines0 && !at)
+        slip(i, noLine(code, lines0));
       id ??= nameFor(b, rest);
       for (const ref of on.later)
         later.push({ i, id, ref });
@@ -1767,6 +2036,7 @@ function compile(b, text, who, hooks, under) {
         ...on.rests.length && { rests: on.rests },
         ...on.src.length && { src: on.src },
         ...on.body && { body: on.body },
+        ...at && { lines: at.lines },
         ...lift && { lift },
         ...to && { to }
       }, id);
@@ -2046,6 +2316,13 @@ function compile(b, text, who, hooks, under) {
       const up = why.match(LIFT)?.[1].length ?? 0;
       if (up)
         why = why.slice(up).trim();
+      const from = codeOf(b, b.things.get(id).parent), pointed = from && (why.match(LINED) ?? why.match(/^(?:lines?\s+)?(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?:()$/i)), aims = pointed ? [+pointed[1], +(pointed[2] ?? pointed[1])] : null, at = aims && linesIn(from, aims);
+      if (aims)
+        why = pointed[3];
+      if (aims && !at) {
+        slip(i, noLine(from, aims));
+        continue;
+      }
       const parts = (" " + why).split(/\s\|\s/), on = sources(b, parts.slice(1), hooks);
       if ("slip" in on) {
         slip(i, on.slip);
@@ -2063,6 +2340,7 @@ function compile(b, text, who, hooks, under) {
         ...parts[0].trim() && ((h) => ({ ...h[0] && { text: h[0] }, ...h[1] && { more: h[1] } }))(halves(parts[0].trim())),
         ...on.src.length + on.rests.length + on.later.length > 0 && { src: on.src, rests: on.rests },
         ...on.body && { body: on.body },
+        ...at && { lines: at.lines },
         ...to && { to },
         ...up > b.things.get(id).lift && { lift: up }
       }, id);
@@ -2112,6 +2390,16 @@ function notRead(b, ids, { people = [], on = [] }) {
         return `${s.by} has just said beside [${id}]: “${s.text}”. Nobody has taken that up, so it stays on the map. Leave it there, or take it up first`;
   return "";
 }
+var LINED = /^(?:lines?\s+)?(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?:\s+(?=\S)([\s\S]*)$/i;
+var codeOf = (b, id) => {
+  const t = id ? b.things.get(id) : undefined;
+  return t?.body?.t === "code" ? t : undefined;
+};
+var noLine = (t, l) => {
+  const n = t.body.text.split(`
+`).length;
+  return l[0] > l[1] ? `${l[0]} comes after ${l[1]}` : `[${t.id}] has ${n === 1 ? "one line" : `${n} lines`}, and no ${atLines(l)}`;
+};
 var SHAPED = /^([A-Za-z]+)(!{0,3}):?(?:\s+([\s\S]*))?$/;
 function reads(b, verb, rest, capital, inside) {
   const is = (s) => ("id" in find(b, s)), few = (s) => s.trim().split(/\s+/).length < 3;
@@ -2229,6 +2517,17 @@ function bodyOf(kind, inner, size) {
     }
     return { body: { t: "bars", rows } };
   }
+  if (kind === "guess") {
+    const l = inner.split(`
+`).map((x) => x.trim().replace(/^[-•]\s+/, "")).filter(Boolean).map((x) => ({ is: /^[=✓]\s/.test(x), of: halves(x.replace(/^[=✓]\s+/, "")) })), right = l.length === 1 ? [0] : l.flatMap((x, i) => x.is ? [i] : []);
+    if (l.some((x) => !x.of[0]))
+      return { slip: "each line of a guess is something to choose: 1 // why it is that, or why not" };
+    if (right.length !== 1)
+      return { slip: `which one is right? Put = before ${right.length ? "only that one" : "it"}: = 1 // why` };
+    if (l.length > 6)
+      return { slip: "that is a lot to choose from: six at most" };
+    return { body: { t: "guess", choices: l.map(({ of: [text, why] }) => ({ text, ...why && { why } })), right: right[0] } };
+  }
   return { body: { t: "code", text: inner.replace(/\s+$/, ""), lang: kind } };
 }
 var MEMORY = " (from memory)";
@@ -2237,7 +2536,7 @@ var bodyText = (t) => {
   const y = t.body;
   if (!y)
     return "";
-  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {picture ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : ` {${y.lang || "text"}, ${y.text.split(`
+  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {picture ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : y.t === "guess" ? ` {guess${Object.entries(t.guesses ?? {}).map(([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`).join("")}}` : ` {${y.lang || "text"}, ${y.text.split(`
 `).length} lines}`;
 };
 var srcShort = (s) => s.t === "file" ? s.path.split("/").at(-1) + (s.line ? ":" + s.line : "") : srcText(s);
@@ -2247,7 +2546,7 @@ function lineOf(t, o = {}) {
     ...t.rests.length ? [t.rests.map((r) => `[${r}]`).join(" ")] : [],
     ...t.src.map((s) => o.far ? srcText(s, o.home) : srcShort(s))
   ].filter(() => !o.brief).map((x) => " | " + x).join("");
-  return `${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? o.brief ? " //…" : " // " + t.more : ""}${bodyText(t)}${on}${mark}${leaf}`;
+  return `${t.lines ? atLines(t.lines) + ": " : ""}${t.kind === "idea" ? "" : t.kind + " "}[${t.id}] ${t.text}${t.to ? " @" + t.to : ""}${t.more ? o.brief ? " //…" : " // " + t.more : ""}${bodyText(t)}${on}${mark}${leaf}`;
 }
 function bodyLines(y, code = true) {
   if (y.t === "table")
@@ -2260,6 +2559,8 @@ function bodyLines(y, code = true) {
   if (y.t === "svg")
     return !code ? [] : [`\`\`\`svg ${y.w}x${y.h}`, ...y.svg.split(`
 `), "```"];
+  if (y.t === "guess")
+    return ["```guess", ...y.choices.map((c, i) => `${i === y.right ? "= " : ""}${c.text}${c.why ? " // " + c.why : ""}`), "```"];
   if (y.t === "code")
     return ["```" + y.lang, ...y.text.split(`
 `), "```"];
@@ -2362,6 +2663,9 @@ function closeUp(b, id, home, people = [], quote = () => "", code = false) {
     out.push(`on the page [${leaf}] ${b.things.get(leaf).text}`);
   if (above.length)
     out.push("in " + above.map((i) => `[${i}] ${b.things.get(i).text}`).join(" › "));
+  const at = linesOf(b, t);
+  if (at)
+    out.push(`points at ${atLines(at.lines)} of it: ${at.text}`);
   out.push(outline(b, { at: id, bodies: true, home, people, code }).text);
   if (t.body?.t === "html" && !code)
     out.push(`a page, ${t.body.w ?? 340}x${t.body.h ?? 260}, ${(t.body.html.length / 1000).toFixed(1)} kB of code (left out here; ask for it with --page)`);
@@ -2393,10 +2697,14 @@ function closeUp(b, id, home, people = [], quote = () => "", code = false) {
 `);
 }
 function thread2(t, o = {}) {
-  const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
+  const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)] : [];
 }
-var spark = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} [${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}${onPage(b, t)}`;
+var spark = (b, { id, t, said }) => said ? `${said.by}, ${t.kind === "ask" ? "asked" : "about"} ${onLines(t, said)}[${t.id}] “${t.text}”, says: “${said.text}”   [${id}]` : `${t.by}: “${t.text}”   [${id}]${t.parent ? `, on [${t.parent}] ${b.things.get(t.parent).text}` : ", on its own"}${onPage(b, t)}`;
+var onLines = (t, said) => {
+  const at = said.lines && linesIn(t, said.lines);
+  return at ? `${atLines(at.lines)} (${at.text.length > 90 ? at.text.slice(0, 90) + "…" : at.text}) of ` : "";
+};
 var onPage = (b, t) => {
   const leaf = sheets(b).get(t.id);
   return leaf && leaf !== t.id && leaf !== t.parent ? `, on the page [${leaf}] ${b.things.get(leaf).text}` : "";
@@ -2437,7 +2745,9 @@ How lines work ("write")
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
 - A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
-- Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code.
+- Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code (\`\`\`js, \`\`\`py).
+- Code shows with its lines numbered. Indented under it, "3: words" is a note that points at line 3, "7-8: words" at two; you're told what each one points at. A few notes on the lines that matter, not one on every line. When they ask about a line, answer with a note on it, and with "say" if nobody needs it afterwards.
+- When they want to learn something, let them think first: \`\`\`guess under a line that asks, one choice to a line, "= " before the right one, and after " // " why it is that, or what makes one choose it. The answer shows once they have chosen, and what they chose is in the list of what is on the board. One such question at a time.
 
 ${DRAW}
 
@@ -2471,7 +2781,7 @@ The lines that do it, one to a line, all of them in one "write" (names as they a
 A thing can be folded into one that grew from it; that one then takes its place. Folding a branch takes its pages along, so move what is still worth trying out of it first.
 
 Then read the board once more, and put right what doesn't hold.`;
-var REST = `
+var REST2 = `
 
 When it's on the board, stop. Nothing you say outside the board is read.`;
 function toAnswer(name, board, people, all, attached = false) {
@@ -2513,12 +2823,13 @@ class No extends Error {
 }
 var newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 var str = (v, max) => typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null;
+var span = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n > 0) && v[0] <= v[1];
 var spot = (v) => v && [v.x, v.y].every((n) => typeof n === "number" && Math.abs(n) < 1e6) ? { x: Math.round(v.x), y: Math.round(v.y) } : null;
 var one = (board, v) => {
   const i = str(v, 80);
   return !i ? null : board.things.has(i) ? i : board.aka.get(i) ?? null;
 };
-var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page"];
+var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess"];
 function move(board, what, b, picture) {
   if (what === "spark") {
     const body = b?.picture ? picture(b.picture) : null, text = str(b?.text, 8000) ?? (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
@@ -2529,8 +2840,13 @@ function move(board, what, b, picture) {
     if (b?.on && !on)
       throw new No("that is no longer on the board", 409);
     const id = "spark-" + Math.random().toString(36).slice(2, 6);
-    if (on)
-      return { ops: [{ op: "say", id: on, name: id, text, ...body && { body } }], back: { id: on, said: id } };
+    if (on) {
+      const at = b?.lines && span(b.lines) && linesIn(board.things.get(on), b.lines);
+      return {
+        ops: [{ op: "say", id: on, name: id, text, ...body && { body }, ...at && { lines: at.lines } }],
+        back: { id: on, said: id }
+      };
+    }
     return {
       ops: [
         {
@@ -2576,6 +2892,12 @@ function move(board, what, b, picture) {
       throw new No("which thing, and what about it?");
     return ok({ op: "set", id, state: b.state, why: str(b?.why, 500) ?? "" });
   }
+  if (what === "guess") {
+    const y = id ? board.things.get(id).body : undefined;
+    if (y?.t !== "guess" || !Number.isInteger(b?.n) || !y.choices[b.n])
+      throw new No("there is nothing to guess here any more", 409);
+    return ok({ op: "guess", id, n: b.n });
+  }
   if (what === "lift") {
     if (!id || ![1, -1].includes(b?.by))
       throw new No("which thing, up or down?");
@@ -2615,16 +2937,17 @@ var list = (v, of) => Array.isArray(v) && v.every(of);
 var may = (v, f) => v === undefined || f(v);
 var pin = (v) => !!v && num2(v.x) && num2(v.y);
 var source = (s) => s?.t === "url" ? text(s.url) && /^https?:\/\//.test(s.url) : s?.t === "said" ? text(s.text) : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num2);
-var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
-var words2 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lift, num2) && may(o.to, text) && may(o.why, text) && may(o.page, (v) => typeof v === "boolean") && may(o.on, (v) => v === null || text(v));
+var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "guess" ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right] : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
+var words3 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lines, span) && may(o.lift, num2) && may(o.to, text) && may(o.why, text) && may(o.page, (v) => typeof v === "boolean") && may(o.on, (v) => v === null || text(v));
 var kind = (v) => KINDS.includes(v);
 var SOUND = {
-  add: (o) => text(o.id) && kind(o.kind) && text(o.text) && (o.parent === null || text(o.parent)) && may(o.pin, pin) && words2(o),
-  set: (o) => text(o.id) && may(o.text, text) && may(o.kind, kind) && may(o.parent, (v) => v === null || text(v)) && may(o.pin, (v) => v === null || pin(v)) && may(o.state, (v) => ["", "settled", "dropped"].includes(v)) && words2(o),
+  add: (o) => text(o.id) && kind(o.kind) && text(o.text) && (o.parent === null || text(o.parent)) && may(o.pin, pin) && words3(o),
+  set: (o) => text(o.id) && may(o.text, text) && may(o.kind, kind) && may(o.parent, (v) => v === null || text(v)) && may(o.pin, (v) => v === null || pin(v)) && may(o.state, (v) => ["", "settled", "dropped"].includes(v)) && words3(o),
   link: (o) => text(o.from) && text(o.to) && text(o.word),
   unlink: (o) => text(o.from) && text(o.to),
   merge: (o) => text(o.id) && text(o.into) && may(o.why, text),
-  say: (o) => text(o.id) && text(o.name) && text(o.text) && words2(o),
+  guess: (o) => text(o.id) && Number.isInteger(o.n),
+  say: (o) => text(o.id) && text(o.name) && text(o.text) && words3(o),
   fold: (o) => text(o.id) && text(o.into),
   unfold: (o) => text(o.id) && may(o.name, text),
   anew: (o) => may(o.on, text),
@@ -2710,6 +3033,14 @@ function tell(name, r, by, { people, quote, on }) {
   const cited = r.ops.flatMap((x) => (x.op === "add" || x.op === "set") && x.src && r.board.things.has(x.id) ? x.src.flatMap((s) => s.t === "file" && s.line ? [`[${x.id}] ${srcShort(s)} says: ${quote(s).slice(0, 100) || "nothing, it's an empty line"}`] : []) : []);
   if (cited.length)
     out.push(...cited.slice(0, 12), ...cited.length > 12 ? [`… and ${cited.length - 12} more: board read name`] : []);
+  const aims = [...r.board.things.values()].flatMap((t) => {
+    const at = linesOf(r.board, t);
+    if (!at || !r.ops.some((x) => (x.op === "add" || x.op === "set") && (x.id === t.id && x.lines || x.op === "set" && x.id === at.of.id && x.body)))
+      return [];
+    return [`[${t.id}] points at ${atLines(at.lines)}: ${at.text.slice(0, 80) || "an empty line"}`];
+  });
+  if (aims.length)
+    out.push(...aims.slice(0, 12), ...aims.length > 12 ? [`… and ${aims.length - 12} more`] : []);
   const shown = [...made, ...touched].filter((i) => r.ops.some((x) => ("id" in x) && x.id === i && ("body" in x) && x.body));
   for (const i of shown) {
     const y = r.board.things.get(i).body;
@@ -2873,7 +3204,7 @@ var running = [];
 var started = (k) => write(MARK, running = [...running, k]);
 var rested = (k) => write(MARK, running = running.filter((x) => x !== k));
 addEventListener("pagehide", () => write(MARK, []));
-var REST2 = `<script>addEventListener("load",()=>setTimeout(()=>parent.postMessage({rested:1},"*"),700));document.currentScript.remove()</script>`;
+var REST3 = `<script>addEventListener("load",()=>setTimeout(()=>parent.postMessage({rested:1},"*"),700));document.currentScript.remove()</script>`;
 var STUCK = `<style>body{display:grid;place-content:center;justify-items:center;min-height:100vh;padding:16px;text-align:center;color:var(--soft)}button{color:var(--accent);background:none;border:0;cursor:pointer}</style><p style="margin:0 0 6px">This page never comes to rest, so it isn't running.</p><button onclick='parent.postMessage({anyway:1},"*")'>Run it anyway</button>`;
 var LEFT = `<style>body{display:grid;place-content:center;min-height:100vh;padding:16px;text-align:center;color:var(--soft)}</style><p>This page stopped answering, or tried to go somewhere else, so it isn't running.</p>`;
 var given = new WeakMap;
@@ -2918,7 +3249,7 @@ function sealed(f, html, live, dark) {
   f.addEventListener("load", load);
   if (!held)
     started(k);
-  fill(held ? doc(STUCK, true, dark) : doc(html, true, dark, REST2));
+  fill(held ? doc(STUCK, true, dark) : doc(html, true, dark, REST3));
 }
 var TRIAL = `<script>(()=>{const wrong=[],P=parent;let during="";const add=m=>{m=during+String(m).slice(0,200);if(!wrong.includes(m)&&wrong.length<12)wrong.push(m)};
 addEventListener("error",e=>add(e.message||"something in it doesn't load"),true);addEventListener("unhandledrejection",e=>add(e.reason&&e.reason.message||e.reason));
@@ -2988,8 +3319,8 @@ var posed = (svg, dark) => URL.createObjectURL(new Blob([toned(svg, dark)], { ty
 // web/claude/home.ts
 var nap = (ms) => new Promise((r) => setTimeout(r, ms, null));
 var within = (p, ms) => p ? Promise.race([p.catch(() => null), nap(ms)]) : nap(0);
-var C = window.claude;
-var ask = (what, ms) => within(C?.use?.(what), ms);
+var C2 = window.claude;
+var ask = (what, ms) => within(C2?.use?.(what), ms);
 var own = {
   get: (k) => {
     try {
@@ -3226,7 +3557,7 @@ async function takeUp() {
     if (!ids.some((i) => mine.has(i)) || ids.some((i) => taken()[i]) || (tries.get(k) ?? 0) > 0)
       continue;
     tries.set(k, 1);
-    answer(l).catch(() => {});
+    answer2(l).catch(() => {});
   }
 }
 var SAID = {
@@ -3287,7 +3618,7 @@ You have no tools here. Reply with nothing but the lines you would give to "writ
     untake(on);
   }
 }
-async function answer(l) {
+async function answer2(l) {
   const files = picturesOf(board(), l).map((p) => p.file);
   try {
     await ofClaude(l.map((s) => s.id), BRIEF, toAnswer(name, board(), people, l, true), { by: "claude", s: "page", on: l.map((s) => s.id) }, files);
@@ -3297,7 +3628,7 @@ async function answer(l) {
 }
 async function tidy(id) {
   const s = "tidy-" + Date.now().toString(36);
-  await ofClaude([TIDYING], TIDY + REST, whatToTidy(name, board(), people, id), { by: "claude", s });
+  await ofClaude([TIDYING], TIDY + REST2, whatToTidy(name, board(), people, id), { by: "claude", s });
   if (id || !log.some((e) => e.s === s))
     return;
   await turn(async () => {
@@ -3321,8 +3652,14 @@ async function takeIn(id, d) {
   reading.add(id);
   try {
     const doc = db.doc(`${here}/in/${id}`), e = "in-" + id;
-    if (!(await doc.acquire({ holder: TAB, ttlMs: 30000 })).acquired)
+    if (!(await doc.acquire({ holder: TAB, ttlMs: 30000 })).acquired) {
+      setTimeout(async () => {
+        const s = await doc.get().catch(() => null);
+        if (s?.exists)
+          takeIn(id, s.data());
+      }, 31000);
       return;
+    }
     const by = typeof d.by === "string" && /^[\p{L}\p{N}_-]{1,30}$/u.test(d.by) && !people.includes(d.by) ? d.by : "claude", told = got.has(e) ? "it is on the board already" : (await put(d.lines, { by, s: "in" }, typeof d.under === "string" ? d.under : undefined, e, await broughtAlong(d.pictures))).text;
     await doc.update({ done: Date.now(), told: told.slice(0, 20000) });
   } catch (x) {
@@ -3995,7 +4332,7 @@ var board2 = atlas.board;
 var newFrom = Infinity;
 var sel = null;
 var upTo = null;
-var follow = true;
+var follow2 = true;
 var first = true;
 var ears2 = "";
 var on = new Map;
@@ -4336,6 +4673,7 @@ function around(of) {
   return { x, y, w: X - x, h: Y - y };
 }
 function render(changed = new Set) {
+  guessed.who = people2[0] ?? "";
   const list = nodes({ atlas, name: name2, people: people2, newFrom, names: query.has("names"), on: upTo === null ? on : undefined }), keep = new Set(list.map((n) => n.id)), focus = document.activeElement;
   for (const [id, e] of els)
     if (!keep.has(id)) {
@@ -4537,6 +4875,32 @@ function limb(p, k, P, K) {
   const r = Math.min(70, Math.abs(x - outer), Math.abs((first ? head : k.y) - p.y));
   return `M${f(from)},${f(p.y)}L${f(x - d * r)},${f(p.y)}Q${f(x)},${f(p.y)} ${f(x)},${f(p.y + sy * r)}` + (first ? `L${f(x)},${f(head)}` : hook(x, p.y + sy * r));
 }
+var line2 = null;
+var onto = null;
+function light() {
+  const of = (id) => {
+    const t = id ? board2.things.get(id) : undefined;
+    return t && linesOf(board2, t) || null;
+  }, l = of(onto) ?? (line2 && sel === line2.of ? { of: { id: line2.of }, lines: line2.lines } : of(sel)), lit = (code, id) => {
+    const at = l?.of.id === id ? l.lines : null;
+    code.classList.toggle("lit", !!at);
+    for (const x of code.children) {
+      const n = +x.dataset.l;
+      x.classList.toggle("at", !!at && n >= at[0] && n <= at[1]);
+    }
+  };
+  for (const c of things.querySelectorAll(".code"))
+    lit(c, c.closest(".n").dataset.id);
+  for (const c of panel.querySelectorAll(".code"))
+    lit(c, panel.dataset.of);
+  for (const p of $("#limbs").querySelectorAll("[data-to]")) {
+    const t = board2.things.get(p.dataset.to);
+    if (!t?.lines || atlas.spots.get(t.id)?.aim === undefined)
+      continue;
+    const on = !!l && t.parent === l.of.id && t.lines[0] <= l.lines[1] && t.lines[1] >= l.lines[0];
+    p.classList.toggle("hot", on);
+  }
+}
 var only = null;
 function wire() {
   measure();
@@ -4575,9 +4939,9 @@ function wire() {
     const s = spotOf(t.id), from = s?.of ?? t.parent, p = from && spotOf(from);
     if (!s || !p || s.in || only && !(only.has(t.id) && only.has(from)))
       continue;
-    const P = close2(from, p), K = close2(t.id, s), d = t.pin ? clear(P, K, from, t.id).c.d : limb(p, s, P, K);
+    const P = close2(from, p), K = close2(t.id, s), d = s.aim !== undefined ? curve({ ...p, y: p.y + s.aim, w: p.w - PAD.x * 2 + 8, h: 0 }, K, 0).d : t.pin ? clear(P, K, from, t.id).c.d : limb(p, s, P, K);
     const sure = els.get(t.id)?.cls.match(/s-\w+/)?.[0] ?? "";
-    limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || sel === from ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
+    limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || sel === from && s.aim === undefined ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
     ways.push(d);
   }
   const over = (x, y, w) => boxes.some(([, q]) => Math.abs(q.x - x) < q.w / 2 + w / 2 - 6 && Math.abs(q.y - y) < q.h / 2 + 7);
@@ -4592,6 +4956,7 @@ function wire() {
   }
   ground2.ways = ways.flatMap((d) => trace(d));
   $("#limbs").innerHTML = limbs;
+  light();
   $("#ties").innerHTML = tied;
   $("#ties").style.setProperty("--many", String(Math.min(1, Math.max(0.16, 14 / ($("#ties").querySelectorAll(".rests").length || 1)))));
 }
@@ -4924,12 +5289,12 @@ function turnTo(id, o = {}) {
   hills = new Map;
   hand.hidden = true;
   own2 = null;
-  follow = true;
+  follow2 = true;
   render();
   count();
   const was = cams.get(leaf);
   if (was?.of === shape()) {
-    follow = false;
+    follow2 = false;
     Object.assign(cam, { x: was.x, y: was.y, z: was.z });
     place(false, true);
   } else
@@ -5105,6 +5470,10 @@ function pick(id) {
   peek = "";
   body2.classList.toggle("picked", !!id);
   sel = id && board2.things.has(id) ? id : null;
+  if (line2?.of !== sel)
+    line2 = null;
+  if (onto !== sel)
+    onto = null;
   if (using !== sel)
     using = null;
   home.eyes?.(sel, leaf);
@@ -5186,7 +5555,7 @@ function detail(err = "") {
   const holds = [...board2.things.values()].filter((x) => x.rests.includes(t.id)), at = sheets(board2), go = (x) => {
     const on = at.get(x.id);
     return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
-  }, page = t.body?.t === "html", tied = ties(board2).filter((l) => !l.rests && (l.a === t.id || l.z === t.id)).map((l) => ({ x: board2.things.get(l.a === t.id ? l.z : l.a), word: l.word }));
+  }, page = t.body?.t === "html", lines = line2?.of === t.id ? linesIn(t, line2.lines) : linesOf(board2, t), tied = ties(board2).filter((l) => !l.rests && (l.a === t.id || l.z === t.id)).map((l) => ({ x: board2.things.get(l.a === t.id ? l.z : l.a), word: l.word }));
   const large = page || (t.body?.t === "image" || t.body?.t === "svg") && atlas.land.get(t.id)?.past !== 2, act = (does, name, what) => `<button role="menuitem" ${does}><b>${name}</b>${what}</button>`;
   const busy = on.get(t.id) ?? t.talk.map((s) => on.get(s.id)).find(Boolean), mineToSay = asked(board2).some((x) => x.id === t.id && x.to === people2[0]), kind = {
     ask: "Question",
@@ -5200,7 +5569,7 @@ function detail(err = "") {
     note: "Note"
   }[t.kind];
   const low = about2.scrollHeight - about2.scrollTop - about2.clientHeight < 30;
-  same(about2, `<p class="big" dir="auto">${rich(board2, t.text)}</p>${t.more ? `<p dir="auto">${rich(board2, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body).left) ? shows(board2, name2, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board2, t.why)}</dd>` : ""}` + (t.src.length ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}` : "") + (t.rests.length ? `<dt>Rests on</dt>${t.rests.map((r) => board2.things.get(r)).filter(Boolean).map((x) => go(x)).join("")}` : "") + (holds.length ? `<dt>Holds up</dt>${holds.map(go).join("")}` : "") + (tied.length ? `<dt>Tied to</dt>${tied.map((l) => go(l.x) + (l.word ? `<dd>${esc(l.word)}</dd>` : "")).join("")}` : "") + `</dl>${thread(board2, name2, t, earlier === t.id, upTo === null ? busy : undefined)}`);
+  same(about2, `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${rich(board2, t.text)}</p>${t.more ? `<p dir="auto">${rich(board2, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body, reach(board2, t)).left) ? shows(board2, name2, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board2, t.why)}</dd>` : ""}` + (t.src.length ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}` : "") + (t.rests.length ? `<dt>Rests on</dt>${t.rests.map((r) => board2.things.get(r)).filter(Boolean).map((x) => go(x)).join("")}` : "") + (holds.length ? `<dt>Holds up</dt>${holds.map(go).join("")}` : "") + (tied.length ? `<dt>Tied to</dt>${tied.map((l) => go(l.x) + (l.word ? `<dd>${esc(l.word)}</dd>` : "")).join("")}` : "") + `</dl>${thread(board2, name2, t, earlier === t.id, upTo === null ? busy : undefined)}`);
   const said = t.talk.at(-1)?.id ?? "";
   if (!other && (said !== lastSaid || low && !!busy !== lastBusy))
     about2.scrollTop = about2.scrollHeight;
@@ -5213,7 +5582,8 @@ function detail(err = "") {
   const icon = panel.querySelector('.top [data-act="big"]');
   icon.hidden = !large;
   panel.style.setProperty("--icons", `${(upTo === null ? 58 : 26) + (large ? 32 : 0)}px`);
-  field.placeholder = mineToSay ? "Your answer" : "Add to this";
+  field.placeholder = line2?.of === t.id ? `About ${atLines(line2.lines)}` : mineToSay ? "Your answer" : "Add to this";
+  light();
   wrong.textContent = err;
   wrong.hidden = !err;
   if (other) {
@@ -5269,7 +5639,7 @@ function attach(key, all) {
   else
     pictures2.delete(key);
   if (key === "")
-    along(words3, "");
+    along(words4, "");
   else if (sel === key && panel.dataset.of === key)
     along(field, key);
 }
@@ -5291,20 +5661,20 @@ async function give(key, f) {
     if (key && spark2.hidden)
       openSpark(null);
     if (!spark2.hidden)
-      words3.focus();
+      words4.focus();
   } else if (sel === to)
     field.focus();
   else
     say(`The picture is kept with “${atlas.board.things.get(to).text.slice(0, 40)}”`);
 }
 function giveBack(id, text, pic, err) {
-  const to = id && nowAt(id), here = to === "" ? words3.value : sel === to && panel.dataset.of === to ? field.value : drafts.get(to) ?? "", back = [text, here].filter((x) => x.trim()).join(`
+  const to = id && nowAt(id), here = to === "" ? words4.value : sel === to && panel.dataset.of === to ? field.value : drafts.get(to) ?? "", back = [text, here].filter((x) => x.trim()).join(`
 `);
   keep2(to, back);
   if (pic)
     attach(to, [pic, ...pictures2.get(to) ?? []]);
   if (to === "") {
-    words3.value = back;
+    words4.value = back;
     if (spark2.hidden)
       openSpark(null);
     spark2.querySelector("span").textContent = err;
@@ -5414,7 +5784,7 @@ async function send() {
   field.value = "";
   keep2(id, "");
   attach(id, rest);
-  const err = await sendWith(pic, { on: id, text });
+  const err = await sendWith(pic, { on: id, text, ...line2?.of === id && { lines: line2.lines } });
   if (err)
     return giveBack(id, text, pic, err);
   stay(answered.id, true);
@@ -5452,6 +5822,10 @@ panel.addEventListener("click", async (e) => {
   const el = e.target, go = el.closest("[data-go]"), act = el.closest("[data-do]"), more = el.closest("[data-act]")?.dataset.act;
   if (el.closest(".acts"))
     return acts(!!foot.hidden);
+  if (guess2(el, sel))
+    return;
+  if (!go && toLine(el, sel))
+    return;
   if (el.closest("footer") && more !== "up" && more !== "down")
     acts(false);
   if (el instanceof HTMLImageElement && el.dataset.big)
@@ -5528,7 +5902,7 @@ var vel = { x: 0, y: 0, t: 0 };
 var glide = 0;
 var holdT = 0;
 var mine2 = () => {
-  follow = false;
+  follow2 = false;
   staying = false;
   cancelAnimationFrame(glide);
   if (flying) {
@@ -5745,8 +6119,11 @@ stage.addEventListener("click", async (e) => {
   if (fig)
     return use2(fig, e.clientX, e.clientY);
   using = null;
+  if (guess2(el, id))
+    return;
   const pic = id && el.closest(".pic img");
-  pick(pic && narrow() ? null : id);
+  if (!toLine(el, id))
+    pick(pic && narrow() ? null : id);
   if (sel && !pic)
     bring(sel);
   if (el.closest("small"))
@@ -5754,14 +6131,55 @@ stage.addEventListener("click", async (e) => {
   if (pic)
     openBig(id, false, pic);
 });
+function toLine(el, id) {
+  const n = +(el.closest("[data-l]")?.dataset.l ?? 0);
+  if (!n || !id || upTo !== null || board2.things.get(id)?.body?.t !== "code")
+    return false;
+  const same = line2?.of === id && line2.lines[0] === n;
+  if (sel !== id)
+    pick(id);
+  line2 = same ? null : { of: id, lines: [n, n] };
+  light();
+  detail();
+  return true;
+}
+function guess2(el, id) {
+  const b = el.closest("[data-g]");
+  if (!b || b.disabled || !id || upTo !== null)
+    return false;
+  const n = +b.dataset.g, at = `${id} ${stamp(board2.things.get(id).body)}`;
+  guessed.now.set(at, n < 0 ? null : n);
+  render();
+  detail();
+  if (n >= 0)
+    post("guess", { id, n }).then((err) => {
+      if (!err)
+        return;
+      guessed.now.delete(at);
+      render();
+      say(err);
+    });
+  return true;
+}
 var peekT = 0;
 stage.addEventListener("pointerover", (e) => {
   if (e.pointerType !== "mouse")
     return;
+  const to = thingAt(e);
+  if (to !== onto) {
+    onto = to;
+    light();
+  }
   const at = thingAt(e);
   pointedAt(at && atlas.spots.get(at)?.in || (e.target.id === "fan" ? fan.of : ""), e.target.closest("[data-fig]")?.dataset.fig ?? null);
 });
-stage.addEventListener("pointerleave", (e) => e.pointerType === "mouse" && pointedAt("", null));
+stage.addEventListener("pointerleave", (e) => {
+  if (e.pointerType !== "mouse")
+    return;
+  pointedAt("", null);
+  onto = null;
+  light();
+});
 function pointedAt(row, id) {
   clearTimeout(peekT);
   if (row !== peek)
@@ -5786,7 +6204,7 @@ stage.addEventListener("dblclick", (e) => {
     openSpark({ x: e.clientX, y: e.clientY });
 });
 var spark2 = $("#spark");
-var words3 = spark2.querySelector("textarea");
+var words4 = spark2.querySelector("textarea");
 var sparkAt = null;
 var choosing = false;
 function openSpark(at) {
@@ -5797,17 +6215,17 @@ function openSpark(at) {
   spark2.style.top = Math.max(12, Math.min(innerHeight - 170, y - 24)) + "px";
   spark2.hidden = false;
   spark2.querySelector("span").textContent = ears2 ? `${ears2.split(",")[0]} is listening` : "Kept for the next agent";
-  words3.focus();
+  words4.focus();
 }
 function closeSpark() {
   spark2.hidden = true;
   stage.focus();
 }
 async function putSpark() {
-  const text = words3.value.trim(), at = sparkAt, [pic, ...rest] = pictures2.get("") ?? [];
+  const text = words4.value.trim(), at = sparkAt, [pic, ...rest] = pictures2.get("") ?? [];
   if (!text && !pic)
     return;
-  words3.value = "";
+  words4.value = "";
   keep2("", "");
   attach("", rest);
   const err = await sendWith(pic, { text, ...at && { at }, ...leaf && { leaf } });
@@ -5816,14 +6234,14 @@ async function putSpark() {
     sparkAt = at;
     return;
   }
-  if (!words3.value.trim() && !pictures2.has(""))
+  if (!words4.value.trim() && !pictures2.has(""))
     closeSpark();
   else
     sparkAt = null;
   stay(answered.id);
 }
-words3.value = drafts.get("") ?? "";
-words3.addEventListener("input", () => keep2("", words3.value));
+words4.value = drafts.get("") ?? "";
+words4.addEventListener("input", () => keep2("", words4.value));
 function orphan() {
   const v = field.value, was = sel, now = board2.aka.get(was), p = pictures2.get(was);
   if (now) {
@@ -5840,9 +6258,9 @@ function orphan() {
   if (!v.trim() && !p)
     return;
   openSpark(null);
-  words3.value = [words3.value, v].filter((x) => x.trim()).join(`
+  words4.value = [words4.value, v].filter((x) => x.trim()).join(`
 `);
-  keep2("", words3.value);
+  keep2("", words4.value);
   if (p)
     attach("", [...pictures2.get("") ?? [], ...p]);
   spark2.querySelector("span").textContent = p ? "That was taken back. What you had for it is here" : "That was taken back. Your words are here";
@@ -5852,15 +6270,15 @@ spark2.onsubmit = (e) => {
   putSpark();
 };
 spark2.querySelector(".no").onclick = closeSpark;
-words3.addEventListener("compositionstart", () => choosing = true);
-words3.addEventListener("compositionend", () => setTimeout(() => choosing = false));
+words4.addEventListener("compositionstart", () => choosing = true);
+words4.addEventListener("compositionend", () => setTimeout(() => choosing = false));
 spark2.addEventListener("keydown", (e) => {
   e.stopPropagation();
   if (e.isComposing || choosing || e.keyCode === 229)
     return;
   if (e.key === "Escape")
     closeSpark();
-  if (e.key === "Enter" && !e.shiftKey && e.target === words3 && !matchMedia("(pointer:coarse)").matches) {
+  if (e.key === "Enter" && !e.shiftKey && e.target === words4 && !matchMedia("(pointer:coarse)").matches) {
     e.preventDefault();
     putSpark();
   }
@@ -6191,6 +6609,7 @@ var ask2 = menu.querySelector("input");
 var list2 = menu.querySelector("div");
 var others = [];
 async function hearOthers() {
+  const was = JSON.stringify(others);
   try {
     others = (await home.boards()).filter((b) => b.name !== name2).sort((a, b) => +!!b.yours - +!!a.yours);
   } catch {
@@ -6199,8 +6618,21 @@ async function hearOthers() {
   const y = others.filter((b) => b.yours), b = $("#name");
   b.classList.toggle("else", y.length > 0);
   b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find a thing, or go to another board (/ or ⌘K)";
-  if (!menu.hidden)
-    search2();
+  if (!menu.hidden && JSON.stringify(others) !== was)
+    searchAgain();
+}
+function searchAgain() {
+  if (menu.hidden)
+    return;
+  if (list2.matches(":active"))
+    return void addEventListener("pointerup", () => setTimeout(searchAgain), { once: true });
+  const at = hits[hit]?.text;
+  search2();
+  const i = hits.findIndex((h) => h.text === at);
+  if (i < 1)
+    return;
+  list2.children[hit]?.classList.remove("at");
+  list2.children[hit = i]?.classList.add("at");
 }
 if (!still) {
   setTimeout(hearOthers, 1200);
@@ -6419,7 +6851,7 @@ function renew() {
   if (pictures2.size || underWay || linking || things.querySelector(".page.live:not(.peek)") || !home.sure())
     return;
   newer = false;
-  sessionStorage.setItem(AGAIN, JSON.stringify({ cam, follow }));
+  sessionStorage.setItem(AGAIN, JSON.stringify({ cam, follow: follow2 }));
   location.reload();
 }
 setInterval(renew, 4000);
@@ -6495,16 +6927,19 @@ function hearAll(d) {
       sessionStorage.removeItem(AGAIN);
       const w = JSON.parse(was);
       Object.assign(cam, w.cam);
-      follow = w.follow;
+      follow2 = w.follow;
       place(false, true);
     }
-    stage.focus({ preventScroll: true });
+    if (document.activeElement === document.body)
+      stage.focus({ preventScroll: true });
   } else {
     const e = news.filter((x) => !people2.includes(x.by) && !x.s?.startsWith("tidy-")).at(-1), id = e?.ops.flatMap((o) => ("id" in o) && board2.things.has(o.id) ? [o.id] : []).at(-1);
     if (e && id)
       handAt(id, e.by);
-    if (e && !grew(news) && id && follow)
+    if (e && !grew(news) && id && follow2)
       keepUp(id);
+    if (sel && news.some((x) => people2.includes(x.by) && x.ops.some((o) => o.op === "say" && o.id === sel)))
+      bring(sel);
   }
   tidied();
   arrive();
@@ -6546,7 +6981,7 @@ var resized = 0;
 addEventListener("resize", () => {
   clearTimeout(resized);
   resized = window.setTimeout(() => {
-    if (!still && follow)
+    if (!still && follow2)
       open2();
   }, 160);
 });
@@ -6653,6 +7088,7 @@ home.live((d) => {
 });
 W.board = {
   cam,
+  sure: () => home.sure(),
   open: (id) => goTo(id),
   turn: (id) => turnTo(id),
   get leaf() {

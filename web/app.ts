@@ -2,21 +2,26 @@
 import {
   ago,
   asked as putTo,
+  atLines,
   glance,
   leaves,
   lineOn,
+  linesIn,
+  linesOf,
   replay,
   sheets,
+  stamp,
   unread,
   type Board,
   type Body,
   type Entry,
   type Leaf,
+  type Lines,
   type Thing,
 } from "../src/core.ts";
-import { Atlas, chart, cut, LEAD, PAD, sizeOf, start, TYPE, undoneIn, type Spot } from "../src/map.ts";
+import { Atlas, chart, cut, LEAD, PAD, reach, sizeOf, start, TYPE, undoneIn, type Spot } from "../src/map.ts";
 import { ties } from "../src/salience.ts";
-import { brief, esc, full, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
+import { brief, esc, full, guessed, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
 import { help } from "./help.ts";
 import { home, type Heard } from "./home.ts";
 import { Ground, trace, type Hill } from "./land.ts";
@@ -484,6 +489,7 @@ function around(of: string) {
 
 // ---- drawing
 function render(changed = new Set<string>()) {
+  guessed.who = people[0] ?? "";
   const list = nodes({ atlas, name, people, newFrom, names: query.has("names"), on: upTo === null ? on : undefined }),
     keep = new Set(list.map((n) => n.id)),
     focus = document.activeElement;
@@ -730,6 +736,33 @@ function limb(p: Spot, k: Spot, P: Spot, K: Spot): string {
     (first ? `L${f(x)},${f(head)}` : hook(x, p.y + sy * r))
   );
 }
+/** the line of a code someone tapped, to say something about it; and the thing a mouse rests on, if that points at some */
+let line: { of: string; lines: Lines } | null = null,
+  onto: string | null = null;
+/** the lines that what is chosen points at, or the one that was tapped, stand out in their code; and so does what points at them */
+function light() {
+  const of = (id: string | null) => {
+      const t = id ? board.things.get(id) : undefined;
+      return (t && linesOf(board, t)) || null;
+    },
+    l = of(onto) ?? (line && sel === line.of ? { of: { id: line.of }, lines: line.lines } : of(sel)),
+    lit = (code: Element, id: string) => {
+      const at = l?.of.id === id ? l.lines : null;
+      code.classList.toggle("lit", !!at);
+      for (const x of code.children) {
+        const n = +(x as HTMLElement).dataset.l!;
+        x.classList.toggle("at", !!at && n >= at[0] && n <= at[1]);
+      }
+    };
+  for (const c of things.querySelectorAll(".code")) lit(c, c.closest<HTMLElement>(".n")!.dataset.id!);
+  for (const c of panel.querySelectorAll(".code")) lit(c, panel.dataset.of!);
+  for (const p of $("#limbs").querySelectorAll<SVGElement>("[data-to]")) {
+    const t = board.things.get(p.dataset.to!);
+    if (!t?.lines || atlas.spots.get(t.id)?.aim === undefined) continue;
+    const on = !!l && t.parent === l.of.id && t.lines[0] <= l.lines[1] && t.lines[1] >= l.lines[0];
+    p.classList.toggle("hot", on);
+  }
+}
 let only: Set<string> | null = null; // (in a close-up: the things it is about)
 function wire() {
   measure();
@@ -779,9 +812,15 @@ function wire() {
     if (!s || !p || s.in || (only && !(only.has(t.id) && only.has(from)))) continue;
     const P = close(from, p),
       K = close(t.id, s),
-      d = t.pin ? clear(P, K, from, t.id).c.d : limb(p, s, P, K);
+      // (to what points at lines of a code it goes straight from those)
+      d =
+        s.aim !== undefined
+          ? curve({ ...p, y: p.y + s.aim, w: p.w - PAD.x * 2 + 8, h: 0 }, K, 0).d
+          : t.pin
+            ? clear(P, K, from, t.id).c.d
+            : limb(p, s, P, K);
     const sure = els.get(t.id)?.cls.match(/s-\w+/)?.[0] ?? "";
-    limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || sel === from ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
+    limbs += `<path data-to="${esc(t.id)}" class="${sure}${sel === t.id || (sel === from && s.aim === undefined) ? " hot" : ""}" stroke-width="${LINE[s.tier]}" d="${d}"/>`;
     ways.push(d);
   }
   const over = (x: number, y: number, w: number) =>
@@ -801,6 +840,7 @@ function wire() {
   }
   ground.ways = ways.flatMap((d) => trace(d));
   $("#limbs").innerHTML = limbs;
+  light();
   $("#ties").innerHTML = tied;
   $("#ties").style.setProperty("--many", String(Math.min(1, Math.max(0.16, 14 / ($("#ties").querySelectorAll(".rests").length || 1)))));
 }
@@ -1360,6 +1400,8 @@ function pick(id: string | null) {
   peek = "";
   body.classList.toggle("picked", !!id); // (pictures come to full strength)
   sel = id && board.things.has(id) ? id : null;
+  if (line?.of !== sel) line = null;
+  if (onto !== sel) onto = null; // (chosen with the keys, while the mouse rests on another)
   if (using !== sel) using = null;
   home.eyes?.(sel, leaf);
   mark();
@@ -1449,6 +1491,8 @@ function detail(err = "") {
       return `<dd><a data-go="${esc(x.id)}">${brief(glance(x).head, 60)}</a>${on === leaf || on === x.id ? "" : ` <span class="mem">on ${brief(pageName(on), 32)}</span>`}</dd>`;
     },
     page = t.body?.t === "html",
+    // (which lines it is about: those it points at, or the one that was tapped in it)
+    lines = line?.of === t.id ? linesIn(t, line.lines) : linesOf(board, t),
     tied = ties(board)
       .filter((l) => !l.rests && (l.a === t.id || l.z === t.id))
       .map((l) => ({ x: board.things.get(l.a === t.id ? l.z : l.a)!, word: l.word }));
@@ -1470,7 +1514,7 @@ function detail(err = "") {
   const low = about.scrollHeight - about.scrollTop - about.clientHeight < 30;
   same(
     about,
-    `<p class="big" dir="auto">${rich(board, t.text)}</p>${t.more ? `<p dir="auto">${rich(board, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body).left) ? shows(board, name, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board, t.why)}</dd>` : ""}` +
+    `${lines ? `<p class="said1">${atLines(lines.lines).replace(/^l/, "L")}<code>${esc(lines.text)}</code></p>` : ""}<p class="big" dir="auto">${rich(board, t.text)}</p>${t.more ? `<p dir="auto">${rich(board, t.more)}</p>` : ""}${large ? "" : t.body && (atlas.land.get(t.id)?.past === 2 || start(t.body, reach(board, t)).left) ? shows(board, name, t, 1, true) : ""}<dl><dt>${[kind, t.state && (t.kind === "do" && t.state === "settled" ? "done" : t.state), esc(t.by), ago(t.at)].filter(Boolean).join(", ")}</dt>${t.why ? `<dd>${rich(board, t.why)}</dd>` : ""}` +
       (t.src.length
         ? `<dt>${t.src.every(unread) ? "Names as its source" : "Held up by"}</dt>${t.src.map((s) => `<dd>${s.t === "url" ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a>` : esc(full(s))}${unread(s) ? ` <span class="mem">from memory, nobody has opened it yet</span>` : ""}</dd>`).join("")}`
         : "") +
@@ -1512,7 +1556,8 @@ function detail(err = "") {
   const icon = panel.querySelector<HTMLElement>('.top [data-act="big"]')!;
   icon.hidden = !large;
   panel.style.setProperty("--icons", `${(upTo === null ? 58 : 26) + (large ? 32 : 0)}px`);
-  field.placeholder = mineToSay ? "Your answer" : "Add to this";
+  field.placeholder = line?.of === t.id ? `About ${atLines(line.lines)}` : mineToSay ? "Your answer" : "Add to this";
+  light();
   wrong.textContent = err;
   wrong.hidden = !err;
   if (other) {
@@ -1713,7 +1758,7 @@ async function send() {
   field.value = "";
   keep(id, "");
   attach(id, rest);
-  const err = await sendWith(pic, { on: id, text });
+  const err = await sendWith(pic, { on: id, text, ...(line?.of === id && { lines: line.lines }) });
   if (err) return giveBack(id, text, pic, err);
   stay(answered.id, true);
   // (what comes back lands there, beside their own words)
@@ -1750,6 +1795,8 @@ panel.addEventListener("click", async (e) => {
     act = el.closest<HTMLElement>("[data-do]"),
     more = el.closest<HTMLElement>("[data-act]")?.dataset.act;
   if (el.closest(".acts")) return acts(!!foot.hidden);
+  if (guess(el, sel)) return;
+  if (!go && toLine(el, sel)) return;
   // (raised or lowered, it may well be once more)
   if (el.closest("footer") && more !== "up" && more !== "down") acts(false);
   if (el instanceof HTMLImageElement && el.dataset.big) openBig(el.dataset.big, false, el);
@@ -2021,16 +2068,51 @@ stage.addEventListener("click", async (e) => {
   const fig = el.closest<HTMLElement>("[data-fig]");
   if (fig) return use(fig, e.clientX, e.clientY);
   using = null;
+  if (guess(el, id)) return;
   // (a picture opens by itself; its words choose it. On a phone the map is left as it was, for when it closes)
   const pic = id && el.closest(".pic img");
-  pick(pic && narrow() ? null : id);
+  if (!toLine(el, id)) pick(pic && narrow() ? null : id);
   if (sel && !pic) bring(sel);
   if (el.closest("small")) about.scrollTop = about.scrollHeight;
   if (pic) openBig(id, false, pic);
 });
+/** a line of a code was tapped: what is said next is about that one. Tapped again, it is about all of it */
+function toLine(el: HTMLElement, id: string | null): boolean {
+  const n = +(el.closest<HTMLElement>("[data-l]")?.dataset.l ?? 0);
+  if (!n || !id || upTo !== null || board.things.get(id)?.body?.t !== "code") return false;
+  const same = line?.of === id && line.lines[0] === n;
+  if (sel !== id) pick(id);
+  line = same ? null : { of: id, lines: [n, n] };
+  light();
+  detail();
+  return true;
+}
+/** someone has chosen an answer, or wants to try once more */
+function guess(el: HTMLElement, id: string | null): boolean {
+  const b = el.closest<HTMLButtonElement>("[data-g]");
+  if (!b || b.disabled || !id || upTo !== null) return false;
+  const n = +b.dataset.g!,
+    at = `${id} ${stamp(board.things.get(id)!.body!)}`;
+  guessed.now.set(at, n < 0 ? null : n);
+  render();
+  detail();
+  if (n >= 0)
+    post("guess", { id, n }).then((err) => {
+      if (!err) return;
+      guessed.now.delete(at);
+      render();
+      say(err);
+    });
+  return true;
+}
 let peekT = 0;
 stage.addEventListener("pointerover", (e) => {
   if (e.pointerType !== "mouse") return;
+  const to = thingAt(e);
+  if (to !== onto) {
+    onto = to;
+    light();
+  }
   // (pointed at, a row of dots says what it holds)
   const at = thingAt(e);
   pointedAt(
@@ -2039,7 +2121,12 @@ stage.addEventListener("pointerover", (e) => {
   );
 });
 // (on the bar, the panel or the name of the page they point at nothing on the map)
-stage.addEventListener("pointerleave", (e) => e.pointerType === "mouse" && pointedAt("", null));
+stage.addEventListener("pointerleave", (e) => {
+  if (e.pointerType !== "mouse") return;
+  pointedAt("", null);
+  onto = null;
+  light();
+});
 function pointedAt(row: string, id: string | null) {
   clearTimeout(peekT);
   if (row !== peek)
@@ -2492,6 +2579,7 @@ const ask = menu.querySelector("input")!,
 let others: { name: string; at: number; yours: number }[] = [];
 /** The other boards, one for each project: a dot at this one's name when an agent asks for them somewhere else. */
 async function hearOthers() {
+  const was = JSON.stringify(others);
   try {
     others = (await home.boards()).filter((b) => b.name !== name).sort((a, b) => +!!b.yours - +!!a.yours);
   } catch {
@@ -2501,7 +2589,18 @@ async function hearOthers() {
     b = $("#name");
   b.classList.toggle("else", y.length > 0);
   b.title = y.length ? `Something for you on ${y.map((x) => x.name).join(", ")}` : "Find a thing, or go to another board (/ or ⌘K)";
-  if (!menu.hidden) search();
+  if (!menu.hidden && JSON.stringify(others) !== was) searchAgain();
+}
+/** the list is new while someone looks at it: not under a finger that is pressing, and what they had chosen stays chosen */
+function searchAgain() {
+  if (menu.hidden) return;
+  if (list.matches(":active")) return void addEventListener("pointerup", () => setTimeout(searchAgain), { once: true });
+  const at = hits[hit]?.text;
+  search();
+  const i = hits.findIndex((h) => h.text === at);
+  if (i < 1) return;
+  list.children[hit]?.classList.remove("at");
+  list.children[(hit = i)]?.classList.add("at");
 }
 if (!still) {
   // (first what they came for)
@@ -2855,12 +2954,15 @@ function hearAll(d: Heard) {
       follow = w.follow;
       place(false, true);
     }
-    stage.focus({ preventScroll: true });
+    // (unless they are writing already: a slow line is no reason to wait)
+    if (document.activeElement === document.body) stage.focus({ preventScroll: true });
   } else {
     const e = news.filter((x) => !people.includes(x.by) && !x.s?.startsWith("tidy-")).at(-1),
       id = e?.ops.flatMap((o) => ("id" in o && board.things.has(o.id) ? [o.id] : [])).at(-1);
     if (e && id) handAt(id, e.by);
     if (e && !grew(news) && id && follow) keepUp(id);
+    // (what they have open grows when they say something there, and a phone's edge is near)
+    if (sel && news.some((x) => people.includes(x.by) && x.ops.some((o) => o.op === "say" && o.id === sel))) bring(sel);
   }
   tidied();
   arrive();
@@ -3032,6 +3134,7 @@ home.live(
 );
 W.board = {
   cam,
+  sure: () => home.sure(),
   open: (id: string) => goTo(id),
   turn: (id: string) => turnTo(id),
   get leaf() {

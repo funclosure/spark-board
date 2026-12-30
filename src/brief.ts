@@ -40,7 +40,9 @@ How lines work ("write")
 - @name after a question puts it to that person (the one who left the spark), when only they can say. At most one.
 - A board can have pages, each a map of its own (not the small working pages of "try"). "page name" gives a branch one, and leaves a line where it was; "page [short] Some words" begins a new one, and what is indented under it stands on it; "unpage name" puts it back. Do it when they ask for it, or for a new subject that has nothing to do with this map. What stands on a page is written to as anything else, by its name.
 - [name] in a line ties it to the thing with that name. " | [name]" after a line says it rests on that thing; " | https://…" gives a source. You can't open anything from here, so a source you name is marked as named from memory until someone has read it: name one only when you're sure it exists.
-- Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code.
+- Under a line, a fence shows something: \`\`\`svg 240x150 (a drawing), \`\`\`table (rows of a | b), \`\`\`bars (name: 12 ms), or code (\`\`\`js, \`\`\`py).
+- Code shows with its lines numbered. Indented under it, "3: words" is a note that points at line 3, "7-8: words" at two; you're told what each one points at. A few notes on the lines that matter, not one on every line. When they ask about a line, answer with a note on it, and with "say" if nobody needs it afterwards.
+- When they want to learn something, let them think first: \`\`\`guess under a line that asks, one choice to a line, "= " before the right one, and after " // " why it is that, or what makes one choose it. The answer shows once they have chosen, and what they chose is in the list of what is on the board. One such question at a time.
 
 ${DRAW}
 

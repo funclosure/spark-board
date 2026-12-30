@@ -87,6 +87,11 @@ TRY    board try "What it is" page.html --near name [--size 360x480]     a small
        the same with its name instead of words puts a new version in its place: board try name page.html
        In write: try What it is, and under it a fence: \`\`\`html 360x480  \`\`\`table (a | b)  \`\`\`bars (name: 12 ms), or code;
        or  try What it is | shot.png
+CODE   Its lines are numbered. Indented under it,  3: words  is a note that points at line 3, and  7-8: words  at two of them;
+       edit note: 4:  points it at another. Change the code (edit name: and a new fence) and its notes go along with their lines.
+       People tap a line to ask about that one.
+GUESS  A question to try before the answer shows:  \`\`\`guess  one choice to a line, = before the right one, why after //
+       board read name  says what someone chose.
        Options told apart by the same few points read best as a table under their question.
        A page is one file, has no network, and gets --ink --soft --line --paper --accent
 WITH PEOPLE   Which look? @robin          puts it to that person: it stands out for them until they answer. Only for what is really theirs to say
@@ -432,7 +437,9 @@ try {
                               ? `said of [${o.id}]`
                               : o.op === "unfold"
                                 ? `unfold [${o.name ?? o.id}]`
-                                : `${o.op} ${o.from} -> ${o.to}`,
+                                : o.op === "guess"
+                                  ? `a guess at [${o.id}]`
+                                  : `${o.op} ${o.from} -> ${o.to}`,
               )
               .join(", ")
               .slice(0, 160)}`,
