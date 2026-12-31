@@ -47,8 +47,13 @@ export function move(
   picture: (file: unknown) => Extract<Body, { t: "image" }> | null,
 ): { ops: Op[]; back: { id?: string; said?: string; ok?: true } } {
   if (what === "spark") {
-    const body = b?.picture ? picture(b.picture) : null,
-      text = known(board, str(b?.text, 8000) ?? "") || (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null),
+    const pic = b?.picture ? picture(b.picture) : null,
+      // (`ink`: they drew it by hand, this wide)
+      ink = typeof b?.ink === "number" && b.ink > 0 && b.ink < 1e4 ? Math.round(b.ink) : 0,
+      body = pic && ink ? { ...pic, at: ink, ink: true as const } : pic,
+      text =
+        known(board, str(b?.text, 8000) ?? "") ||
+        (body && !(typeof b?.text === "string" && b.text.trim()) ? (ink ? "A sketch" : "A picture") : null),
       on = b?.on ? one(board, b.on) : null,
       pin = spot(b?.at),
       leaf = b?.leaf ? one(board, b.leaf) : null;
@@ -223,7 +228,7 @@ const text = (v: unknown) => typeof v === "string",
                 ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right]
                 : y?.t === "names"
                   ? list(y.of, who)
-                  : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num),
+                  : y?.t === "image" && text(y.file) && num(y.w) && num(y.h) && may(y.at, num) && may(y.ink, (v) => v === true),
   words = (o: any) =>
     may(o.more, text) &&
     may(o.body, body) &&

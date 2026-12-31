@@ -178,7 +178,7 @@ export function shows(b: Board, name: string, t: Thing, k = 1, whole = false): s
     return `<div class="fig names">${faces.map((w) => face(w)).join("")}${words ? `<span>${esc(words)}</span>` : ""}</div>`;
   }
   if (y.t === "image")
-    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
+    return `<div class="fig pic${y.at ? " sm" : ""}${y.ink ? " ink" : ""}"><img src="${esc(places.home!.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || (y.at && !whole) ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
   if (y.t === "svg") {
     const now = places.home!.dark?.(),
       { w } = bodySize(y);
@@ -207,7 +207,7 @@ export function thread(b: Board, name: string, t: Thing, all: boolean, busy?: st
         (s) =>
           `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}${"lines" in s && s.lines ? `<small>${atLines(s.lines)}</small> ` : ""}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${
             s.body?.t === "image"
-              ? `<img src="${esc(places.home!.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">`
+              ? `<img src="${esc(places.home!.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}"${s.body.ink ? ` class="ink"` : ""} alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">`
               : ""
           }</div>`,
       )

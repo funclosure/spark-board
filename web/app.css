@@ -2105,6 +2105,74 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
   min-height: 36px;
   max-height: 34vh;
 }
+/* a pad to draw on, in the same box: the box is as wide as the pad has grown */
+#spark.drawing {
+  width: max-content;
+  min-width: min(330px, calc(100vw - 24px));
+}
+#spark.drawing textarea {
+  width: 0;
+  min-width: 100%;
+}
+.pad {
+  position: relative;
+  margin: 0 auto 4px;
+  border-radius: 8px;
+  background: light-dark(#fff, #212121);
+  box-shadow: 0 0 0 1px var(--line);
+  overflow: hidden;
+  outline: none;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.pad svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: light-dark(#111, #d1d1d1);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#spark:not(.drawing) :is(.back, .wipe),
+#spark.drawing :is(.pic1, footer span),
+#spark.with .pen {
+  display: none;
+}
+#spark.drawing .no {
+  margin-left: auto;
+}
+#spark footer svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+#spark .pen[aria-pressed="true"] {
+  color: var(--accent);
+}
+#spark footer button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+/* what was drawn by hand is black on white: when it is dark it is turned, and its white is the paper of the board */
+:is(.pic.ink img, #panel .talk img.ink, .along canvas.ink, #shown.ink img) {
+  box-shadow: 0 0 0 1px #e4e1da; /* (turned along with it, and then the line of the dark) */
+}
+.night :is(.ink img, img.ink, canvas.ink) {
+  filter: invert(0.87);
+}
+#spark .along canvas.ink {
+  cursor: pointer;
+}
 #spark footer {
   display: flex;
   align-items: center;
@@ -2276,7 +2344,10 @@ body:not(.picked) .n.has:not(:hover, .t3, .t4) .pic:not(.sm) img {
     max-height: 56vh;
     z-index: 3;
   }
-  #spark {
+  #spark.drawing {
+    min-width: calc(100vw - 24px);
+  }
+  #spark:not(.drawing) {
     left: 12px !important;
     right: 12px;
     top: auto !important;

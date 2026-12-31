@@ -228,7 +228,7 @@ export function closeUp(
 export function thread(t: Thing, o: { last?: number; people?: string[] } = {}): string[] {
   const l = t.talk.slice(-(o.last ?? 12)),
     line = (s: Said) =>
-      `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
+      `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? (s.body.ink ? "drawn by hand" : "picture") : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length
     ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)]
     : [];

@@ -47,7 +47,7 @@ You need a Claude plan that has artifacts. What Claude answers on the board coun
 
 | | |
 |---|---|
-| **+ Spark**, or `C` | drop a thought, a question or a photo |
+| **+ Spark**, or `C` | drop a thought, a question, a photo or a drawing |
 | tap a thing | read the rest, answer it, add to it |
 | drag a thing | give it a place of its own |
 | the name at the top left, or `P` | the pages of this board, and a new one |

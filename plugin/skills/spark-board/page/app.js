@@ -1855,7 +1855,7 @@ function shows(b, name, t, k = 1, whole = false) {
     return `<div class="fig names">${faces.map((w) => face(w)).join("")}${words ? `<span>${esc(words)}</span>` : ""}</div>`;
   }
   if (y.t === "image")
-    return `<div class="fig pic${y.at ? " sm" : ""}"><img src="${esc(places.home.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || y.at && !whole ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
+    return `<div class="fig pic${y.at ? " sm" : ""}${y.ink ? " ink" : ""}"><img src="${esc(places.home.file(y.file))}" width="${y.w}" height="${y.h}"${k < 1 || y.at && !whole ? ` style="width:${Math.round(bodySize(y).w * k)}px"` : ""} alt="${esc(plainly(b, t.text))}" draggable="false"></div>`;
   if (y.t === "svg") {
     const now = places.home.dark?.(), { w } = bodySize(y);
     return `<div class="fig pic draw${w <= 260 ? " sm" : ""}"><picture>${now === undefined ? `<source srcset="${esc(sketch(y, true))}" media="(prefers-color-scheme:dark)">` : ""}<img src="${esc(sketch(y, now ?? false))}" width="${y.w}" height="${y.h}" style="width:${whole ? "100%" : Math.round(w * k) + "px"}" alt="${esc(plainly(b, t.text))}" draggable="false"></picture></div>`;
@@ -1871,7 +1871,7 @@ function thread(b, name, t, all, busy) {
   ].sort((x, y) => x.at - y.at), few = all || l.length < 7 ? l : l.slice(-5);
   if (!l.length && !busy)
     return "";
-  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}${"lines" in s && s.lines ? `<small>${atLines(s.lines)}</small> ` : ""}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}" alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt2(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
+  return `<section class="talk">` + (few.length < l.length ? `<button data-act="earlier">${l.length - few.length} earlier</button>` : "") + few.map((s) => `<div${s.was || s.it ? ` class="old"` : ""}><b>${esc(named(s.by))}</b>${s.was ? " “" : " "}${"lines" in s && s.lines ? `<small>${atLines(s.lines)}</small> ` : ""}<span dir="auto">${rich(b, s.text)}</span>${s.was ? "”" : ""}${s.more ? `<p dir="auto">${rich(b, s.more)}</p>` : ""}${s.body?.t === "image" ? `<img src="${esc(places.home.file(s.body.file))}" data-big="${esc(t.id)}#${esc(s.id)}"${s.body.ink ? ` class="ink"` : ""} alt="${esc(s.text)}" width="${s.body.w}" height="${s.body.h}" draggable="false">` : ""}</div>`).join("") + (busy ? `<div class="busy"><b>${esc(named(busy))}</b> ${onIt2(busy)}</div>` : "") + (t.talk.some((s) => s.it) ? `<button data-act="unfold" title="What stood on the map before goes back there">Put back on the map</button>` : "") + `</section>`;
 }
 function nodes(v) {
   const b = v.atlas.board, sure = firmness(b), wait = new Set(waiting(b, v.people).map((t) => t.id)), yours = new Set(asked(b, sure).filter((t) => t.to === v.people[0]).map((t) => t.id)), gone = (t) => v.atlas.land.get(t.id)?.past === 2, news = (t) => t.n >= v.newFrom && !v.people.includes(t.nBy), busy = (t) => v.on?.get(t.id) ?? t.talk.map((s) => v.on?.get(s.id)).find(Boolean), inside = new Map([...v.atlas.seen.things.values()].some((t) => t.holds !== undefined) ? leaves(b).map((l) => [l.id, l.ids.map((i) => b.things.get(i))]) : []);
@@ -2092,6 +2092,171 @@ function roll(el, t, d) {
     d.say(err || `${l.find((w) => w.id === b.dataset.off)?.name} is off the list`);
   };
   draw();
+}
+
+// web/pad.ts
+var INK = "#111";
+var WIDE = 2.6;
+var NEAR = 26;
+var AROUND = 14;
+var LEAST = { w: 72, h: 40 };
+function smooth(s) {
+  const at = (p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
+  if (s.length < 2)
+    return `M${at(s[0])}h.01`;
+  let d = `M${at(s[0])}`;
+  for (let i = 1;i < s.length - 1; i++)
+    d += `Q${at(s[i])} ${at([(s[i][0] + s[i + 1][0]) / 2, (s[i][1] + s[i + 1][1]) / 2])}`;
+  return d + `L${at(s.at(-1))}`;
+}
+function trimmed(l) {
+  const x = l.flatMap((s) => s.map((p) => p[0])), y = l.flatMap((s) => s.map((p) => p[1])), span = (v, least) => {
+    let a = v.reduce((m, n) => Math.min(m, n), Infinity) - AROUND, b = v.reduce((m, n) => Math.max(m, n), -Infinity) + AROUND;
+    const more = Math.max(0, least - (b - a)) / 2;
+    return [Math.floor(a - more), Math.ceil(b + more)];
+  }, [l0, r] = span(x, LEAST.w), [t, b] = span(y, LEAST.h);
+  return { l: l0, t, r, b };
+}
+function inked(l) {
+  const box = trimmed(l), w = box.r - box.l, h = box.b - box.t, draw = (k) => {
+    const c = document.createElement("canvas");
+    c.width = Math.round(w * k);
+    c.height = Math.round(h * k);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(k, 0, 0, k, -box.l * k, -box.t * k);
+    g.strokeStyle = INK;
+    g.lineWidth = WIDE;
+    g.lineCap = g.lineJoin = "round";
+    for (const s of l)
+      g.stroke(new Path2D(smooth(s)));
+    return c;
+  }, blob = new Promise((ok, no) => draw(Math.min(3, 1600 / Math.max(w, h))).toBlob((b) => b ? ok(b) : no(new Error("no picture")), "image/png"));
+  blob.catch(() => {});
+  return { blob, small: draw(Math.min(2, 320 / Math.max(w, h))), wide: w };
+}
+function pad(form, el, changed) {
+  const svg = el.querySelector("svg"), path = svg.querySelector("path");
+  let box = { l: 0, t: 0, r: 0, b: 0 }, strokes = [], before = [], k = 1, hand = null;
+  const EDGE = 12;
+  function show(dx = 0, dy = 0) {
+    const r = form.getBoundingClientRect();
+    el.style.width = (box.r - box.l) * k + "px";
+    el.style.height = (box.b - box.t) * k + "px";
+    svg.setAttribute("viewBox", `${box.l} ${box.t} ${box.r - box.l} ${box.b - box.t}`);
+    path.setAttribute("d", strokes.map(smooth).join(""));
+    if (dx || dy)
+      put(r.x - dx * k, r.y - dy * k);
+  }
+  const put = (x, y) => {
+    form.style.left = x + "px";
+    form.style.top = y + "px";
+  };
+  function fit() {
+    const w = box.r - box.l, h = box.b - box.t;
+    k = 1;
+    show();
+    const r = form.getBoundingClientRect(), over = { w: r.width - w, h: r.height - h };
+    k = Math.min(1, (innerWidth - 2 * EDGE - over.w) / w, (innerHeight - 2 * EDGE - over.h) / h);
+    if (k < 1)
+      show();
+    const n = form.getBoundingClientRect();
+    put(Math.max(EDGE, Math.min(innerWidth - EDGE - n.width, n.x)), Math.max(EDGE, Math.min(innerHeight - EDGE - n.height, n.y)));
+  }
+  const at = (e) => {
+    const r = el.getBoundingClientRect();
+    return [box.l + (e.clientX - r.x) / k, box.t + (e.clientY - r.y) / k];
+  };
+  function add([x, y]) {
+    const r = form.getBoundingClientRect(), room = {
+      l: Math.max(0, r.left - EDGE) / k,
+      t: Math.max(0, r.top - EDGE) / k,
+      r: Math.max(0, innerWidth - EDGE - r.right) / k,
+      b: Math.max(0, innerHeight - EDGE - r.bottom) / k
+    }, more = {
+      l: Math.min(room.l, Math.max(0, box.l + NEAR - x)),
+      t: Math.min(room.t, Math.max(0, box.t + NEAR - y)),
+      r: Math.min(room.r, Math.max(0, x - box.r + NEAR)),
+      b: Math.min(room.b, Math.max(0, y - box.b + NEAR))
+    };
+    box = { l: box.l - more.l, t: box.t - more.t, r: box.r + more.r, b: box.b + more.b };
+    const in_ = 3, p = [Math.max(box.l + in_, Math.min(box.r - in_, x)), Math.max(box.t + in_, Math.min(box.b - in_, y))], s = strokes.at(-1), was = s.at(-1);
+    if (!was || Math.hypot(p[0] - was[0], p[1] - was[1]) >= 1.2)
+      s.push(p);
+    show(more.l, more.t);
+  }
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.focus({ preventScroll: true });
+    if (e.button || hand !== null)
+      return;
+    hand = e.pointerId;
+    el.setPointerCapture(hand);
+    before.push(strokes);
+    strokes = [...strokes, []];
+    add(at(e));
+    changed();
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== hand)
+      return;
+    const l = e.getCoalescedEvents?.() ?? [];
+    for (const p of (l.length ? l : [e]).map(at))
+      add(p);
+  });
+  for (const n of ["pointerup", "pointercancel"])
+    el.addEventListener(n, (e) => {
+      if (e.pointerId === hand)
+        hand = null;
+    });
+  addEventListener("resize", () => {
+    if (!el.hidden)
+      fit();
+  });
+  const set = (l) => {
+    strokes = l;
+    show();
+    changed();
+  };
+  return {
+    get on() {
+      return !el.hidden;
+    },
+    get strokes() {
+      return strokes;
+    },
+    open(l = []) {
+      strokes = l;
+      before = [];
+      hand = null;
+      el.hidden = false;
+      const phone = innerWidth <= 640, w = (phone ? innerWidth - 2 * EDGE : 330) - 18, h = Math.max(200, Math.min(280, innerHeight * 0.32)), ink = l.length ? trimmed(l) : null, [x, y] = ink ? [(ink.l + ink.r) / 2, (ink.t + ink.b) / 2] : [0, 0], [a, c] = [Math.max(w, ink ? ink.r - ink.l + 24 : 0) / 2, Math.max(h, ink ? ink.b - ink.t + 24 : 0) / 2];
+      box = { l: x - a, t: y - c, r: x + a, b: y + c };
+      fit();
+      if (phone) {
+        const r = form.getBoundingClientRect();
+        put(r.x, Math.max(EDGE, (innerHeight - r.height) * 0.6));
+      }
+      el.focus({ preventScroll: true });
+      changed();
+    },
+    close() {
+      el.hidden = true;
+      hand = null;
+      return strokes;
+    },
+    undo() {
+      if (hand === null && before.length)
+        set(before.pop());
+    },
+    clear() {
+      if (hand !== null || !strokes.length)
+        return;
+      before.push(strokes);
+      set([]);
+    }
+  };
 }
 
 // src/lang.ts
@@ -2912,7 +3077,7 @@ var bodyText = (t) => {
   const y = t.body;
   if (!y)
     return "";
-  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {picture ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : y.t === "guess" ? ` {guess${Object.entries(t.guesses ?? {}).map(([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`).join("")}}` : y.t === "names" ? ` {${y.of.length} ${y.of.length === 1 ? "name" : "names"}}` : ` {${y.lang || "text"}, ${y.text.split(`
+  return y.t === "table" ? ` {table, ${y.rows.length - 1} rows}` : y.t === "bars" ? ` {${y.rows.length} bars}` : y.t === "image" ? ` {${y.ink ? "drawn by hand" : "picture"} ${y.w}×${y.h}}` : y.t === "svg" ? " {drawing}" : y.t === "html" ? " {page}" : y.t === "guess" ? ` {guess${Object.entries(t.guesses ?? {}).map(([by, l]) => `; ${by} said ${l.map((n) => `“${y.choices[n]?.text}”${n === y.right ? ", right" : ""}`).join(", then ")}`).join("")}}` : y.t === "names" ? ` {${y.of.length} ${y.of.length === 1 ? "name" : "names"}}` : ` {${y.lang || "text"}, ${y.text.split(`
 `).length} lines}`;
 };
 var srcShort = (s) => s.t === "file" ? s.path.split("/").at(-1) + (s.line ? ":" + s.line : "") : srcText(s);
@@ -3084,7 +3249,7 @@ function closeUp(b, id, home, people = [], quote = () => "", code = false) {
 `);
 }
 function thread2(t, o = {}) {
-  const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
+  const l = t.talk.slice(-(o.last ?? 12)), line = (s) => `  ${s.by}${s.it ? " put" : ""}${s.lines && !s.it ? `, about ${atLines(s.lines)}` : ""}: ${s.text}${s.more ? " // " + s.more : ""}${s.body ? ` {${s.body.t === "image" ? s.body.ink ? "drawn by hand" : "picture" : s.body.t === "html" ? "page" : s.body.t === "svg" ? "drawing" : s.body.t}}` : ""}   [${s.id}]`;
   return l.length ? [`behind it, oldest first${l.length < t.talk.length ? ` (the last ${l.length} of ${t.talk.length})` : ""}:`, ...l.map(line)] : [];
 }
 var spark = (b, { id, t, said }) => {
@@ -3120,6 +3285,7 @@ How to take it up
 - Say something back only when the map can't: "say name: …", one or two short sentences. It goes behind that thing, beside their own words, where they see it at once. The answer to a plain question ("what is that?") is usually this, and nothing on the map.
 - A new spark on empty ground may be a thing worth keeping: then leave their words as they are and grow two to five short lines from it. If it was a question, a wish or a remark, it doesn't stay there as it was asked: put down in one line what stands now because of it (with a name of your own: "[viewer] A picture opens on the whole screen"), what belongs to that under it, and last, in the same write, "fold spark-ab12 into viewer". Your line takes its place, and their words and picture go behind it.
 - What they say beside a thing may be about something else altogether. Then write what stands now because of it as a line of its own, and "fold spark-ab12 into" that line: only their words go there, and the thing they said it beside stays as it was, above all a question that still waits for them.
+- What they drew by hand is a sketch: take it for what it means, not for how it looks. Boxes, arrows and scrawled words stand for something; say in your line what you took it for, so they see at once if you read it wrong. A drawing of theirs stays on the map as they drew it, and what comes of it grows from it. If it's a screen, a control or a thing that moves, answer it with a small working page of it ("try"), laid out as they drew it; if it's a diagram, with the few things it says, or the one thing it leaves open.
 - You can't open files or the web from here. If they ask for something that needs that (photos of real things, a price, what a file says), give what you can, say in a few words what is missing, and leave it to the session that works on this: it hears what they said too.
 - Leave the map no larger than it has to be. A line that only says what you did, agrees, or comments on another line is talk, not a thing. When a thread has come to something, fold it yourself, without asking: "fold name: what stands now". What is still open stays on the map by itself.
 - Take it further where that's worth something: a sharper form of the idea, a real choice, a risk they'd want to know, something to try. Ask back only what you can't go on without; most answers need no new question.
@@ -3190,7 +3356,7 @@ ${all.map((s) => spark(board, s)).join(`
 ${known3(board, all)}Up close${t.parent && !talk ? ", with where it was dropped" : ""}:
 ${closeUp(board, talk ? t.id : t.parent ?? t.id, undefined, people)}${picturesOf(board, all).map((p) => `
 
-[${p.id}] shows a picture: ${attached ? "it is attached" : "read it before you answer, to see it"}.`).join("")}
+[${p.id}] shows ${p.ink ? "what they drew by hand" : "a picture"}: ${attached ? "it is attached" : "read it before you answer, to see it"}.`).join("")}
 
 ${talk ? `Take it up. It was said beside [${t.id}].` : `Take it up, near [${t.id}].`}`;
 }
@@ -3210,7 +3376,7 @@ function picturesOf(board, all) {
   return [
     ...all.map((s) => ({ id: s.id, body: s.said?.body })),
     ...[t.id, t.parent].map((id) => ({ id, body: id ? board.things.get(id)?.body : undefined }))
-  ].flatMap(({ id, body }) => body?.t === "image" ? [{ id, file: body.file }] : []);
+  ].flatMap(({ id, body }) => body?.t === "image" ? [{ id, file: body.file, ...body.ink && { ink: body.ink } }] : []);
 }
 var whatToTidy = (name, board, people, id) => `The board is called "${name}". ${id ? `Tidy only the branch [${id}], and leave the rest as it is. All that is in it now:` : `All that is on it now, ${board.things.size} things:`}
 
@@ -3236,7 +3402,7 @@ var one = (board, v) => {
 var MOVES = ["spark", "state", "lift", "link", "move", "unfold", "page", "guess", "name"];
 function move(board, what, b, picture) {
   if (what === "spark") {
-    const body = b?.picture ? picture(b.picture) : null, text = known(board, str(b?.text, 8000) ?? "") || (body && !(typeof b?.text === "string" && b.text.trim()) ? "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
+    const pic = b?.picture ? picture(b.picture) : null, ink = typeof b?.ink === "number" && b.ink > 0 && b.ink < 1e4 ? Math.round(b.ink) : 0, body = pic && ink ? { ...pic, at: ink, ink: true } : pic, text = known(board, str(b?.text, 8000) ?? "") || (body && !(typeof b?.text === "string" && b.text.trim()) ? ink ? "A sketch" : "A picture" : null), on = b?.on ? one(board, b.on) : null, pin = spot(b?.at), leaf = b?.leaf ? one(board, b.leaf) : null;
     if (!text)
       throw new No(typeof b?.text === "string" && b.text.trim() ? `That's too long: ${b.text.length.toLocaleString("en")} letters, and a thought can hold 8,000.` : "a spark needs words");
     if (b?.picture && !body)
@@ -3364,7 +3530,7 @@ var may = (v, f) => v === undefined || f(v);
 var pin = (v) => !!v && num2(v.x) && num2(v.y);
 var source = (s) => s?.t === "url" ? text(s.url) && /^https?:\/\//.test(s.url) : s?.t === "said" ? text(s.text) : s?.t === "file" && text(s.path) && text(s.mark) && may(s.line, num2);
 var who2 = (w) => text(w?.id) && /^[\p{L}\p{N}_-]+$/u.test(w.id) && text(w.name) && may(w.more, text) && may(w.aka, (v) => list(v, text)) && may(w.pic, text) && may(w.url, (v) => text(v) && /^https?:\/\//.test(v));
-var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "guess" ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right] : y?.t === "names" ? list(y.of, who2) : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2);
+var body = (y) => y?.t === "table" ? list(y.rows, (r) => list(r, text)) && y.rows.length > 0 : y?.t === "bars" ? list(y.rows, (r) => text(r?.label) && num2(r.n) && text(r.unit)) : y?.t === "html" ? text(y.html) && may(y.w, num2) && may(y.h, num2) : y?.t === "svg" ? text(y.svg) && num2(y.w) && num2(y.h) && y.w > 0 && y.h > 0 : y?.t === "code" ? text(y.text) && text(y.lang) : y?.t === "guess" ? list(y.choices, (c) => text(c?.text) && may(c.why, text)) && Number.isInteger(y.right) && !!y.choices[y.right] : y?.t === "names" ? list(y.of, who2) : y?.t === "image" && text(y.file) && num2(y.w) && num2(y.h) && may(y.at, num2) && may(y.ink, (v) => v === true);
 var words3 = (o) => may(o.more, text) && may(o.body, body) && may(o.rests, (v) => list(v, text)) && may(o.src, (v) => list(v, source)) && may(o.lines, span) && may(o.lift, num2) && may(o.to, text) && may(o.why, text) && may(o.page, (v) => typeof v === "boolean") && may(o.on, (v) => v === null || text(v));
 var kind = (v) => KINDS.includes(v);
 var SOUND = {
@@ -4326,12 +4492,12 @@ function begin() {
 // web/land.ts
 var FINE = 6.2;
 var WAY = 2.1;
-var smooth = (a, b, x) => {
+var smooth2 = (a, b, x) => {
   const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return u * u * (3 - 2 * u);
 };
 var ceiling = (dx, dy, rx, ry) => {
-  const out = smooth(0.3, 1, Math.hypot(dx / rx, dy / ry));
+  const out = smooth2(0.3, 1, Math.hypot(dx / rx, dy / ry));
   return out >= 1 ? 9 : 0.9 * out * out;
 };
 function trace(d, by = 4) {
@@ -4835,7 +5001,7 @@ function fanOut() {
   card.style.height = fan.box.h + "px";
 }
 var cam = { x: 0, y: 0, z: 1 };
-var LEAST = [10.5, 11, 12, 14, 20];
+var LEAST2 = [10.5, 11, 12, 14, 20];
 var flying = 0;
 var seenZ = 0;
 var order = [];
@@ -4888,7 +5054,7 @@ var put2 = (k, v) => {
     world.style.setProperty(k, v);
   }
 };
-var grow = (tier) => Math.min(5, Math.max(1, LEAST[tier] / (TYPE[tier].size * cam.z)));
+var grow = (tier) => Math.min(5, Math.max(1, LEAST2[tier] / (TYPE[tier].size * cam.z)));
 var SIDES = [
   [1, 0],
   [1, 1],
@@ -5003,7 +5169,7 @@ function thin2() {
     if (g > 1.001) {
       off = true;
       const must = s.tier > 2 || /waiting|yours|sel/.test(e.cls), fresh = !must && e.cls.includes(" new");
-      const fits = FIT.filter((k) => k === 1 || LEAST[s.tier] * k >= 9.8), small = [...fits].reverse(), edge = 7 / cam.z;
+      const fits = FIT.filter((k) => k === 1 || LEAST2[s.tier] * k >= 9.8), small = [...fits].reverse(), edge = 7 / cam.z;
       if (must || fresh || !p || !(p.off || p.dot))
         for (const [k, over, ways] of must ? [
           ...fits.map((k) => [k, 0, ASIDE]),
@@ -5072,7 +5238,7 @@ function zoomAt(x, y, k) {
 var bounds = (z = 1) => {
   let x = Infinity, y = Infinity, X = -Infinity, Y = -Infinity;
   for (const [id, s] of atlas.spots) {
-    const k = here2(id)?.body || s.tier === 0 && !still ? 0 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))) - 1, g = s.w * k, v = (s.h - (s.row ?? 0)) * k / 2;
+    const k = here2(id)?.body || s.tier === 0 && !still ? 0 : Math.min(5, Math.max(1, LEAST2[s.tier] / (TYPE[s.tier].size * z))) - 1, g = s.w * k, v = (s.h - (s.row ?? 0)) * k / 2;
     x = Math.min(x, s.x - s.w / 2 - (s.dir < 0 ? g : 0));
     y = Math.min(y, s.y - s.h / 2 - v);
     X = Math.max(X, s.x + s.w / 2 + (s.dir > 0 ? g : 0));
@@ -5663,6 +5829,10 @@ addEventListener("popstate", () => {
   else if (!big.hidden || shown.on)
     shutBig();
 });
+var DARK = matchMedia("(prefers-color-scheme:dark)");
+var night = () => document.documentElement.classList.toggle("night", home.dark?.() ?? DARK.matches);
+night();
+DARK.addEventListener("change", night);
 var shown = viewer($("#shown"), {
   leave: closeBig,
   step(by) {
@@ -5686,11 +5856,12 @@ var imageOf = (ref) => {
       words: plainly(board2, s.text)
     };
   }
-  return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board2, s.text) } : null;
+  return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board2, s.text), ink: s.body.ink } : null;
 };
 var pictured = () => [...board2.things.values()].filter((t) => (t.body?.t === "image" || t.body?.t === "svg") && atlas.spots.has(t.id)).map((t) => t.id);
 function look(id, by = 0, from) {
-  const { src, w, h, words } = imageOf(id), l = pictured(), i = l.indexOf(id);
+  const { src, w, h, words, ink } = imageOf(id), l = pictured(), i = l.indexOf(id);
+  $("#shown").classList.toggle("ink", !!ink);
   shown.open({
     src,
     w,
@@ -6106,6 +6277,9 @@ function along(where, key) {
     d.className = "along";
     d.innerHTML = `<button type="button" aria-label="Without the picture">×</button>`;
     d.prepend(p.small);
+    p.small.classList.toggle("ink", !!p.drawn);
+    p.small.onclick = p.drawn && key === "" ? () => (attach("", all.filter((x) => x !== p)), startPad(p.drawn.strokes)) : null;
+    p.small.title = p.small.onclick ? "Go on drawing" : "";
     d.querySelector("button").onclick = () => attach(key, all.filter((x) => x !== p));
     where.before(d);
   }
@@ -6127,13 +6301,16 @@ var nowAt = (id) => {
 async function give(key, f) {
   if (!f)
     return;
+  if (!key && pad2.on && pad2.strokes.length)
+    return say("One at a time: add the drawing first, then the picture");
   underWay++;
   const p = await redrawn(f);
   underWay--;
   if (!p)
     return say("That picture can't be read");
   const to = key && nowAt(key);
-  attach(to, [...(pictures2.get(to) ?? []).slice(0, -1), p]);
+  const all = pictures2.get(to) ?? [];
+  attach(to, [...all.at(-1)?.drawn ? all : all.slice(0, -1), p]);
   if (to === "") {
     if (key && spark2.hidden)
       openSpark(null);
@@ -6191,7 +6368,7 @@ async function sendWith(p, data) {
 async function sent(p, data) {
   if (p && !p.file) {
     try {
-      const v = await home.picture(p.blob);
+      const v = await home.picture(await p.blob);
       if (!v.file)
         return v.error ?? "The picture didn't go through.";
       p.file = v.file;
@@ -6199,7 +6376,7 @@ async function sent(p, data) {
       return "The board can't be reached. Your words and the picture are still here.";
     }
   }
-  return post("spark", { ...data, ...p && { picture: p.file } });
+  return post("spark", { ...data, ...p && { picture: p.file }, ...p?.drawn && { ink: p.drawn.wide } });
 }
 var chooser = $("#file");
 var choosingFor = null;
@@ -6707,11 +6884,47 @@ function openSpark(at) {
   spark2.querySelector("span").textContent = ears2 ? `${ears2.split(",")[0]} is listening` : "Kept for the next agent";
   words4.focus();
 }
+var pad2 = pad(spark2, spark2.querySelector(".pad"), () => {
+  spark2.querySelector(".wipe").disabled = !pad2.strokes.length;
+});
+var pen = spark2.querySelector(".pen");
+var SAYS = words4.placeholder;
+function startPad(strokes = []) {
+  words4.blur();
+  spark2.classList.add("drawing");
+  pen.setAttribute("aria-pressed", "true");
+  words4.placeholder = "Words, if it needs any";
+  pad2.open(strokes);
+}
+function endPad() {
+  if (!pad2.on)
+    return;
+  const strokes = pad2.close();
+  spark2.classList.remove("drawing");
+  pen.setAttribute("aria-pressed", "false");
+  words4.placeholder = SAYS;
+  if (!strokes.length)
+    return;
+  const { blob, small, wide } = inked(strokes);
+  attach("", [...pictures2.get("") ?? [], { blob, small, drawn: { strokes, wide } }]);
+}
+pen.onclick = () => {
+  if (!pad2.on)
+    return startPad();
+  words4.focus();
+};
+words4.addEventListener("focus", endPad);
+spark2.querySelector(".back").onclick = () => pad2.undo();
+spark2.querySelector(".wipe").onclick = () => pad2.clear();
 function closeSpark() {
+  endPad();
   spark2.hidden = true;
   stage.focus();
 }
 async function putSpark() {
+  if (pad2.on && !pad2.strokes.length && !words4.value.trim() && !pictures2.has(""))
+    return;
+  endPad();
   const text = words4.value.trim(), at = sparkAt, [pic, ...rest] = pictures2.get("") ?? [];
   if (!text && !pic)
     return;
@@ -6768,6 +6981,14 @@ spark2.addEventListener("keydown", (e) => {
     return;
   if (e.key === "Escape")
     closeSpark();
+  if (pad2.on && (e.metaKey || e.ctrlKey) && e.key === "z") {
+    e.preventDefault();
+    pad2.undo();
+  }
+  if (pad2.on && e.key === "Enter" && !e.target.closest("button")) {
+    e.preventDefault();
+    return void putSpark();
+  }
   if (e.key === "Enter" && !e.shiftKey && e.target === words4 && !matchMedia("(pointer:coarse)").matches) {
     e.preventDefault();
     putSpark();
@@ -7352,6 +7573,7 @@ function hearAll(d) {
   if (d.say)
     say(d.say, 9000);
   if (d.tone) {
+    night();
     ground2.tone();
     raiseLand();
     thin2();
@@ -7439,7 +7661,7 @@ function open2() {
   if (!narrow() || cam.z >= 0.34 || !order.length)
     return;
   const z = 0.46, w = innerWidth / z, h = (innerHeight - 66) / z, top = atlas.spots.get(order[0].id), all = [...atlas.spots].filter(([, s]) => s.tier > 0).map(([id, s]) => {
-    const g = here2(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST[s.tier] / (TYPE[s.tier].size * z))), W = s.w * g, H = s.h * g, x = s.dir > 0 ? s.x - s.w / 2 : s.dir < 0 ? s.x + s.w / 2 - W : s.x - W / 2;
+    const g = here2(id)?.body ? 1 : Math.min(5, Math.max(1, LEAST2[s.tier] / (TYPE[s.tier].size * z))), W = s.w * g, H = s.h * g, x = s.dir > 0 ? s.x - s.w / 2 : s.dir < 0 ? s.x + s.w / 2 - W : s.x - W / 2;
     return { x, y: s.y - H / 2, X: x + W, Y: s.y + H / 2, v: s.tier * s.tier };
   });
   let best = { v: -Infinity, x: top.x - w / 2, y: top.y - h / 2 };

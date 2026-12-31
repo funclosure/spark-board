@@ -19,7 +19,14 @@ export type Body =
   | { t: "code"; text: string; lang: string }
   /** a question to try before the answer shows: what to choose from, and which it is. With one, there is only something to look at */
   | { t: "guess"; choices: { text: string; /** what it says to whoever chose it */ why?: string }[]; right: number }
-  | { t: "image"; file: string; w: number; h: number; /** how wide it stands on the map */ at?: number }
+  | {
+      t: "image";
+      file: string;
+      w: number;
+      h: number;
+      /** how wide it stands on the map */ at?: number;
+      /** drawn by hand, black on white */ ink?: true;
+    }
   /** names this board knows, so that "@ada-lovelace" in any line means her */
   | { t: "names"; of: Who[] };
 

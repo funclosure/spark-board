@@ -1482,6 +1482,92 @@ for (const [engine, launch] of engines)
       await p.close();
     });
 
+    test.concurrent("drawn by hand: the pad makes room, the ink stays where it is, and it goes along with the words", async () => {
+      const b = engine + "-pad";
+      write(b, SEED, me);
+      const p = await open(b),
+        hand = async (...l: number[][]) => {
+          await p.mouse.move(l[0][0], l[0][1]);
+          await p.mouse.down();
+          for (const [x, y] of l.slice(1)) await p.mouse.move(x, y, { steps: 5 });
+          await p.mouse.up();
+        },
+        lines = async () => ((await p.getAttribute(".pad path", "d")) ?? "").split("M").length - 1,
+        ink = async () => (await p.locator(".pad path").boundingBox())!;
+      await p.click("#plus");
+      await p.click("#spark .pen");
+      const q = (await p.locator(".pad").boundingBox())!;
+      expect(await p.isDisabled("#spark .wipe")).toBe(true);
+      const [x, y] = [q.x + 60, q.y + 60];
+      await hand([x, y], [x + 120, y], [x + 120, y + 80], [x, y + 80], [x, y]);
+      const at = await ink();
+      // past the edge at the left and at the top: the pad grows, and nothing slides under the hand
+      await hand([x, y + 40], [q.x - 90, y + 40]);
+      await hand([x + 60, y], [x + 60, q.y - 70]);
+      const big = (await p.locator(".pad").boundingBox())!,
+        now = await ink();
+      expect([big.x < q.x - 90, big.y < q.y - 70, big.width > q.width + 90, big.height > q.height + 70]).toEqual([true, true, true, true]);
+      expect(Math.abs(now.x + now.width - at.x - at.width)).toBeLessThan(1.5);
+      expect(Math.abs(now.y + now.height - at.y - at.height)).toBeLessThan(1.5);
+      // never out of the window, however far the hand goes
+      await hand([x + 120, y + 40], [1500, y + 40]);
+      const far = (await p.locator("#spark").boundingBox())!;
+      expect(far.x + far.width).toBeLessThanOrEqual(1440);
+      // the last line comes off, by its button and by the keys; wiped clean is taken back too
+      await p.click("#spark .back");
+      expect(await lines()).toBe(3);
+      await p.click("#spark .wipe");
+      expect(await lines()).toBe(0);
+      await p.locator(".pad").focus();
+      await p.keyboard.press("ControlOrMeta+z");
+      expect(await lines()).toBe(3);
+      // the words fold it up; a tap goes on with it; closed and opened again it is still there
+      await p.click("#spark textarea");
+      expect(await p.isHidden(".pad")).toBe(true);
+      await p.click("#spark .along canvas");
+      expect(await lines()).toBe(3);
+      await p.keyboard.press("Escape");
+      expect(await p.isHidden("#spark")).toBe(true);
+      await p.keyboard.press("c");
+      await p.waitForSelector("#spark .along canvas.ink");
+      await p.fill("#spark textarea", "The order screen");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => (document.querySelector(".pic.ink img") as HTMLImageElement)?.naturalWidth > 0);
+      const t = on(b).find((t) => t.text === "The order screen")!;
+      expect(t.body).toMatchObject({ t: "image", ink: true });
+      // as wide as the ink and a little more, not as the pad
+      const y0 = t.body as { w: number; h: number; at: number };
+      expect(Math.abs(y0.at - (now.width + 28))).toBeLessThan(8);
+      expect(await p.isHidden("#spark")).toBe(true);
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
+    test.concurrent("a drawing without words goes by itself, and what is empty isn't sent; in the dark its ink is light", async () => {
+      const b = engine + "-pad-dark";
+      write(b, SEED, me);
+      const p = await open(b, true),
+        n = on(b).length;
+      await p.tap("#plus");
+      await p.tap("#spark .pen");
+      const q = (await p.locator(".pad").boundingBox())!;
+      expect([q.x > 12, q.x + q.width < 378, q.width > 330]).toEqual([true, true, true]);
+      await p.tap("#spark .go");
+      expect([on(b).length, await p.isHidden(".pad")]).toEqual([n, false]);
+      await p.mouse.move(q.x + 40, q.y + 40);
+      await p.mouse.down();
+      await p.mouse.move(q.x + 200, q.y + 150, { steps: 6 });
+      await p.mouse.up();
+      await p.tap("#spark .go");
+      await p.waitForFunction(() => (document.querySelector(".pic.ink img") as HTMLImageElement)?.naturalWidth > 0);
+      expect(on(b).find((t) => t.body?.t === "image")!.text).toBe("A sketch");
+      expect(await p.evaluate(() => getComputedStyle(document.querySelector(".pic.ink img")!).filter)).toContain("invert");
+      await p.emulateMedia({ colorScheme: "light" });
+      await p.waitForFunction(() => getComputedStyle(document.querySelector(".pic.ink img")!).filter === "none");
+      expect(p.errors).toEqual([]);
+      await p.close();
+    });
+
     test.concurrent("the server goes away and comes back: their words stay, and the page catches up", async () => {
       const b = engine + "-gone";
       write(b, SEED, me);

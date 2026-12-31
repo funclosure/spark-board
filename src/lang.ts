@@ -1085,7 +1085,7 @@ const bodyText = (t: Thing) => {
     : y.t === "bars"
       ? ` {${y.rows.length} bars}`
       : y.t === "image"
-        ? ` {picture ${y.w}×${y.h}}`
+        ? ` {${y.ink ? "drawn by hand" : "picture"} ${y.w}×${y.h}}`
         : y.t === "svg"
           ? " {drawing}"
           : y.t === "html"

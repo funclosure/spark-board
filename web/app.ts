@@ -26,6 +26,7 @@ import { ties } from "../src/salience.ts";
 import { brief, cards, esc, full, guessed, named, nodes, places, rich, shows, sketch, thread } from "./draw.ts";
 import { help } from "./help.ts";
 import { picker, roll, type Desk } from "./names.ts";
+import { inked, pad as drawingPad, type Stroke } from "./pad.ts";
 import { home, type Heard } from "./home.ts";
 import { Ground, trace, type Hill } from "./land.ts";
 import { viewer } from "./viewer.ts";
@@ -1148,6 +1149,12 @@ addEventListener("popstate", () => {
   else if (!big.hidden || shown.on) shutBig();
 });
 
+/** what is drawn by hand is black on white, and is turned when it is dark */
+const DARK = matchMedia("(prefers-color-scheme:dark)"),
+  night = () => document.documentElement.classList.toggle("night", home.dark?.() ?? DARK.matches);
+night();
+DARK.addEventListener("change", night);
+
 // ---- a picture, by itself on the whole screen
 const shown = viewer($("#shown"), {
     leave: closeBig,
@@ -1176,14 +1183,17 @@ const shown = viewer($("#shown"), {
         words: plainly(board, s.text),
       };
     }
-    return s?.body?.t === "image" ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board, s.text) } : null;
+    return s?.body?.t === "image"
+      ? { w: s.body.w, h: s.body.h, src: home.file(s.body.file), words: plainly(board, s.text), ink: s.body.ink }
+      : null;
   },
   pictured = () =>
     [...board.things.values()].filter((t) => (t.body?.t === "image" || t.body?.t === "svg") && atlas.spots.has(t.id)).map((t) => t.id);
 function look(id: string, by = 0, from?: Element | null) {
-  const { src, w, h, words } = imageOf(id)!,
+  const { src, w, h, words, ink } = imageOf(id)! as { src: string; w: number; h: number; words: string; ink?: true },
     l = pictured(),
     i = l.indexOf(id);
+  $("#shown").classList.toggle("ink", !!ink);
   shown.open(
     {
       src,
@@ -1621,9 +1631,10 @@ function detail(err = "") {
 // ---- a picture that goes along: chosen, taken, pasted or dropped. It's drawn anew before it leaves the device, no larger than it needs to be;
 // that also takes out where and when it was taken
 interface Picture {
-  blob: Blob;
+  blob: Blob | Promise<Blob>;
   small: HTMLCanvasElement;
   file?: string;
+  /** drawn by hand: its lines, to go on with, and how wide they are */ drawn?: { strokes: Stroke[]; wide: number };
 }
 /** those not sent yet, by the thing they're for, as the drafts are ("" is the box for a new spark). More than one only when one came back */
 const pictures = new Map<string, Picture[]>();
@@ -1667,6 +1678,19 @@ function along(where: HTMLTextAreaElement, key: string) {
     d.className = "along";
     d.innerHTML = `<button type="button" aria-label="Without the picture">×</button>`;
     d.prepend(p.small);
+    p.small.classList.toggle("ink", !!p.drawn);
+    // (a tap on their own drawing goes on with it)
+    p.small.onclick =
+      p.drawn && key === ""
+        ? () => (
+            attach(
+              "",
+              all.filter((x) => x !== p),
+            ),
+            startPad(p.drawn!.strokes)
+          )
+        : null;
+    p.small.title = p.small.onclick ? "Go on drawing" : "";
     d.querySelector("button")!.onclick = () =>
       attach(
         key,
@@ -1688,12 +1712,14 @@ const nowAt = (id: string) => {
 };
 async function give(key: string, f: Blob | null | undefined) {
   if (!f) return;
+  if (!key && pad.on && pad.strokes.length) return say("One at a time: add the drawing first, then the picture");
   underWay++;
   const p = await redrawn(f);
   underWay--;
   if (!p) return say("That picture can't be read");
   const to = key && nowAt(key);
-  attach(to, [...(pictures.get(to) ?? []).slice(0, -1), p]);
+  const all = pictures.get(to) ?? [];
+  attach(to, [...(all.at(-1)?.drawn ? all : all.slice(0, -1)), p]); // (it takes the place of another picture, never of a drawing)
   if (to === "") {
     if (key && spark.hidden) openSpark(null);
     if (!spark.hidden) words.focus();
@@ -1745,14 +1771,14 @@ async function sendWith(p: Picture | undefined, data: object): Promise<string> {
 async function sent(p: Picture | undefined, data: object): Promise<string> {
   if (p && !p.file) {
     try {
-      const v = await home.picture(p.blob);
+      const v = await home.picture(await p.blob);
       if (!v.file) return v.error ?? "The picture didn't go through.";
       p.file = v.file;
     } catch {
       return "The board can't be reached. Your words and the picture are still here.";
     }
   }
-  return post("spark", { ...data, ...(p && { picture: p.file }) });
+  return post("spark", { ...data, ...(p && { picture: p.file }), ...(p?.drawn && { ink: p.drawn.wide }) });
 }
 const chooser = $<HTMLInputElement>("#file");
 let choosingFor: string | null = null;
@@ -2234,12 +2260,46 @@ function openSpark(at: { x: number; y: number } | null) {
   spark.querySelector("span")!.textContent = ears ? `${ears.split(",")[0]} is listening` : "Kept for the next agent";
   words.focus();
 }
+// ---- drawn by hand, in the same box
+const pad = drawingPad(spark, spark.querySelector(".pad")!, () => {
+    spark.querySelector<HTMLButtonElement>(".wipe")!.disabled = !pad.strokes.length;
+  }),
+  pen = spark.querySelector<HTMLElement>(".pen")!,
+  SAYS = words.placeholder;
+function startPad(strokes: Stroke[] = []) {
+  words.blur(); // (on a phone the keyboard goes, and there is room)
+  spark.classList.add("drawing");
+  pen.setAttribute("aria-pressed", "true");
+  words.placeholder = "Words, if it needs any";
+  pad.open(strokes);
+}
+/** put away: it closes in around the ink and goes along with the words */
+function endPad() {
+  if (!pad.on) return;
+  const strokes = pad.close();
+  spark.classList.remove("drawing");
+  pen.setAttribute("aria-pressed", "false");
+  words.placeholder = SAYS;
+  if (!strokes.length) return;
+  const { blob, small, wide } = inked(strokes);
+  attach("", [...(pictures.get("") ?? []), { blob, small, drawn: { strokes, wide } }]);
+}
+pen.onclick = () => {
+  if (!pad.on) return startPad();
+  words.focus();
+};
+words.addEventListener("focus", endPad);
+spark.querySelector<HTMLElement>(".back")!.onclick = () => pad.undo();
+spark.querySelector<HTMLElement>(".wipe")!.onclick = () => pad.clear();
 function closeSpark() {
+  endPad();
   spark.hidden = true;
   stage.focus();
 }
 // (the box is empty the moment they send, so what they type next is a thought of its own; if it didn't get through, their words come back)
 async function putSpark() {
+  if (pad.on && !pad.strokes.length && !words.value.trim() && !pictures.has("")) return; // (nothing yet: the pad stays)
+  endPad();
   const text = words.value.trim(),
     at = sparkAt,
     [pic, ...rest] = pictures.get("") ?? [];
@@ -2295,6 +2355,14 @@ spark.addEventListener("keydown", (e) => {
   e.stopPropagation();
   if (e.isComposing || choosing || e.keyCode === 229) return;
   if (e.key === "Escape") closeSpark();
+  if (pad.on && (e.metaKey || e.ctrlKey) && e.key === "z") {
+    e.preventDefault();
+    pad.undo();
+  }
+  if (pad.on && e.key === "Enter" && !(e.target as Element).closest("button")) {
+    e.preventDefault();
+    return void putSpark();
+  }
   if (e.key === "Enter" && !e.shiftKey && e.target === words && !matchMedia("(pointer:coarse)").matches) {
     e.preventDefault();
     putSpark();
@@ -2957,6 +3025,7 @@ function hearAll(d: Heard) {
   if (d.ears !== undefined) hear(d.ears);
   if (d.say) say(d.say, 9000);
   if (d.tone) {
+    night();
     ground.tone();
     raiseLand();
     thin();

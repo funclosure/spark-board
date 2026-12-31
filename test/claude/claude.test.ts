@@ -554,6 +554,30 @@ for (const [engine, launch] of engines)
       await c.close();
     });
 
+    test("what is drawn by hand comes with a spark: Claude is shown it, and hears that it is a sketch", async () => {
+      const c = await room(),
+        p = await open(c, { claude: "async () => 'ok'" });
+      await p.click("#plus");
+      await p.click("#spark .pen");
+      const q = (await p.locator(".pad").boundingBox())!;
+      await p.mouse.move(q.x + 40, q.y + 40);
+      await p.mouse.down();
+      await p.mouse.move(q.x + 160, q.y + 120, { steps: 6 });
+      await p.mouse.up();
+      await p.click("#spark .go");
+      await p.waitForFunction(() => (document.querySelector(".pic.ink img") as HTMLImageElement)?.naturalWidth > 0);
+      await p.waitForFunction(() => (window as any).fakeAsked);
+      const [a] = (await p.evaluate(() => (window as any).fakeAsked)) as any[];
+      expect(a.images).toBe(1);
+      expect(a.turns.at(-1).content).toContain("shows what they drew by hand: it is attached");
+      // (its ink turns with the app around it, whatever the computer says)
+      const turned = () => p.evaluate(() => getComputedStyle(document.querySelector(".pic.ink img")!).filter);
+      expect(await turned()).toBe("none");
+      await p.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+      await p.waitForFunction(() => getComputedStyle(document.querySelector(".pic.ink img")!).filter.includes("invert"));
+      await c.close();
+    });
+
     test("a page that never came to rest isn't started again by itself; light turns to dark with the app around it", async () => {
       const c = await room(),
         p = await open(c);

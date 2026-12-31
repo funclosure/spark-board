@@ -23,6 +23,7 @@ How to take it up
 - Say something back only when the map can't: "say name: …", one or two short sentences. It goes behind that thing, beside their own words, where they see it at once. The answer to a plain question ("what is that?") is usually this, and nothing on the map.
 - A new spark on empty ground may be a thing worth keeping: then leave their words as they are and grow two to five short lines from it. If it was a question, a wish or a remark, it doesn't stay there as it was asked: put down in one line what stands now because of it (with a name of your own: "[viewer] A picture opens on the whole screen"), what belongs to that under it, and last, in the same write, "fold spark-ab12 into viewer". Your line takes its place, and their words and picture go behind it.
 - What they say beside a thing may be about something else altogether. Then write what stands now because of it as a line of its own, and "fold spark-ab12 into" that line: only their words go there, and the thing they said it beside stays as it was, above all a question that still waits for them.
+- What they drew by hand is a sketch: take it for what it means, not for how it looks. Boxes, arrows and scrawled words stand for something; say in your line what you took it for, so they see at once if you read it wrong. A drawing of theirs stays on the map as they drew it, and what comes of it grows from it. If it's a screen, a control or a thing that moves, answer it with a small working page of it ("try"), laid out as they drew it; if it's a diagram, with the few things it says, or the one thing it leaves open.
 - You can't open files or the web from here. If they ask for something that needs that (photos of real things, a price, what a file says), give what you can, say in a few words what is missing, and leave it to the session that works on this: it hears what they said too.
 - Leave the map no larger than it has to be. A line that only says what you did, agrees, or comments on another line is talk, not a thing. When a thread has come to something, fold it yourself, without asking: "fold name: what stands now". What is still open stays on the map by itself.
 - Take it further where that's worth something: a sharper form of the idea, a real choice, a risk they'd want to know, something to try. Ask back only what you can't go on without; most answers need no new question.
@@ -100,7 +101,10 @@ export function toAnswer(
     board,
     all,
   )
-    .map((p) => `\n\n[${p.id}] shows a picture: ${attached ? "it is attached" : "read it before you answer, to see it"}.`)
+    .map(
+      (p) =>
+        `\n\n[${p.id}] shows ${p.ink ? "what they drew by hand" : "a picture"}: ${attached ? "it is attached" : "read it before you answer, to see it"}.`,
+    )
     .join("")}\n\n${talk ? `Take it up. It was said beside [${t.id}].` : `Take it up, near [${t.id}].`}`;
 }
 /** the names this board knows: all of them by what stands after the @, and who they are where that is short, or where they were just named */
@@ -116,12 +120,12 @@ function known(board: Board, all: Spark[]): string {
     .join(few ? "\n" : " ")}${l.length > 600 ? ` … and ${l.length - 600} more: "find" them` : ""}\n\n`;
 }
 /** the pictures that belong to a spark: those that came with the words, and what the thing itself shows */
-export function picturesOf(board: Board, all: Spark[]): { id: string; file: string }[] {
+export function picturesOf(board: Board, all: Spark[]): { id: string; file: string; ink?: true }[] {
   const t = all[0].t;
   return [
     ...all.map((s) => ({ id: s.id, body: s.said?.body })),
     ...[t.id, t.parent].map((id) => ({ id: id!, body: id ? board.things.get(id)?.body : undefined })),
-  ].flatMap(({ id, body }) => (body?.t === "image" ? [{ id, file: body.file }] : []));
+  ].flatMap(({ id, body }) => (body?.t === "image" ? [{ id, file: body.file, ...(body.ink && { ink: body.ink }) }] : []));
 }
 /** a board in full, or one branch of it, for whoever is to tidy it */
 export const whatToTidy = (name: string, board: Board, people: string[], id?: string): string =>
